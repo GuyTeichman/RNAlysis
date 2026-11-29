@@ -307,6 +307,53 @@ def test_countfilter_normalize_to_tpm(monkeypatch, gtf_path, feature_type, metho
     assert np.isclose(truth.drop(cs.first()), basic_countfilter.df.drop(cs.first())).all()
 
 
+def test_countfilter_normalize_to_tpm_reordered_and_extra_gtf_genes(monkeypatch, basic_countfilter):
+    with open('tests/test_files/feature_lengths.json') as f:
+        base_lengths = json.load(f)
+    truth = io.load_table(r'tests/test_files/test_norm_to_tpm.csv')
+
+    # Case 1: GTF contains the same genes in reversed order (must not mismatch lengths by row position)
+    reordered_lengths = dict(reversed(list(base_lengths.items())))
+    monkeypatch.setattr(genome_annotation, 'get_genomic_feature_lengths', lambda *a, **kw: reordered_lengths)
+    norm_reordered, factors_reordered = basic_countfilter.normalize_to_tpm(
+        'tests/test_files/test_gtf_wormbase.gtf', inplace=False, return_scaling_factors=True
+    )
+    assert np.isclose(truth.drop(cs.first()), norm_reordered.df.drop(cs.first())).all()
+    assert np.isclose(
+        truth.drop(cs.first()), basic_countfilter._norm_scaling_factors(factors_reordered).drop(cs.first())
+    ).all()
+    assert np.allclose(norm_reordered.df.drop(cs.first()).sum().row(0), 1e6)
+
+    # Case 2: GTF contains extra genes not present in the count matrix (typical genome-wide GTF)
+    extra_lengths = {'UNEXPRESSED_GENE_1': 1500, **reordered_lengths, 'UNEXPRESSED_GENE_2': 3200}
+    monkeypatch.setattr(genome_annotation, 'get_genomic_feature_lengths', lambda *a, **kw: extra_lengths)
+    norm_extra, factors_extra = basic_countfilter.normalize_to_tpm(
+        'tests/test_files/test_gtf_wormbase.gtf', inplace=False, return_scaling_factors=True
+    )
+    assert np.isclose(truth.drop(cs.first()), norm_extra.df.drop(cs.first())).all()
+    assert np.isclose(
+        truth.drop(cs.first()), basic_countfilter._norm_scaling_factors(factors_extra).drop(cs.first())
+    ).all()
+    assert np.allclose(norm_extra.df.drop(cs.first()).sum().row(0), 1e6)
+
+
+def test_countfilter_normalize_to_tpm_missing_gene_in_gtf(monkeypatch, basic_countfilter):
+    with open('tests/test_files/feature_lengths.json') as f:
+        base_lengths = json.load(f)
+    missing_gene = basic_countfilter.df[basic_countfilter.df.columns[0]][0]
+    subset_lengths = {k: v for k, v in base_lengths.items() if k != missing_gene}
+    monkeypatch.setattr(genome_annotation, 'get_genomic_feature_lengths', lambda *a, **kw: subset_lengths)
+
+    norm_df, factors = basic_countfilter.normalize_to_tpm(
+        'tests/test_files/test_gtf_wormbase.gtf', inplace=False, return_scaling_factors=True
+    )
+    assert norm_df.shape == basic_countfilter.shape
+    assert all(val is None for val in norm_df.df.row(0)[1:])
+    assert np.allclose(norm_df.df.drop(cs.first()).sum().row(0), 1e6)
+    reapplied = basic_countfilter._norm_scaling_factors(factors)
+    assert norm_df.df.equals(reapplied)
+
+
 def test_countfilter_normalize_rle(basic_countfilter):
     truth = io.load_table(r'tests/test_files/test_norm_rle.csv')
     not_inplace, factors = basic_countfilter.normalize_rle(inplace=False, return_scaling_factors=True)
