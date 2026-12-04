@@ -77,60 +77,72 @@ class RInstallTemplateTests(unittest.TestCase):
 class RLibrarySetupBehaviourTests(unittest.TestCase):
     """Run the shared setup block under Rscript, with OS/filesystem probes mocked from the global env."""
 
-    def _run(self, mocks: str, user_lib: Path) -> dict:
+    # The default library's writability is probed with file.access() (Unix) and, like install.packages() does on
+    # Windows, by trying to create a '_test_dir_<pid>' folder in it. These mocks drive both probes.
+    UNWRITABLE = (
+        'file.access <- function(names, mode = 0) rep(-1L, length(names))\n'
+        'dir.create <- function(path, ...) if (grepl("_test_dir_", path)) FALSE else base::dir.create(path, ...)\n'
+    )
+    WRITABLE = (
+        'file.access <- function(names, mode = 0) rep(0L, length(names))\n'
+        'dir.create <- function(path, ...) if (grepl("_test_dir_", path)) TRUE else base::dir.create(path, ...)\n'
+    )
+
+    def _run(self, mocks: str, user_lib: str, cwd: str) -> dict:
         block = _setup_block(TEMPLATE_DIR.joinpath('deseq2_install.R').read_text(encoding='utf-8'))
         report = (
-            'cat("lib1=", normalizePath(.libPaths()[1], winslash = "/", mustWork = FALSE), "\\n", sep = "")\n'
-            'cat("user_lib_exists=", dir.exists(Sys.getenv("R_LIBS_USER")), "\\n", sep = "")\n'
-            'cat("compile=", format(getOption("install.packages.compile.from.source")), "\\n", sep = "")\n'
+            'cat("lib1=", normalizePath(.libPaths()[1], winslash = "/", mustWork = FALSE), "\n", sep = "")\n'
+            'cat("compile=", format(getOption("install.packages.compile.from.source")), "\n", sep = "")\n'
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            script = Path(tmp, 'run.R')
-            script.write_text(mocks + '\n' + block + report, encoding='utf-8')
-            env = dict(os.environ, R_LIBS_USER=str(user_lib))
-            env.pop('R_LIBS', None)
-            out = subprocess.run([RSCRIPT, script], check=True, capture_output=True, text=True, env=env).stdout
+        script = Path(cwd, 'run.R')
+        script.write_text(mocks + '\n' + block + report, encoding='utf-8')
+        env = dict(os.environ, R_LIBS_USER=user_lib)
+        env.pop('R_LIBS', None)
+        out = subprocess.run([RSCRIPT, script], check=True, capture_output=True, text=True, env=env, cwd=cwd).stdout
         return dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
 
     def test_missing_user_library_is_created_and_used_when_default_library_is_not_writable(self):
         with tempfile.TemporaryDirectory() as tmp:
             user_lib = Path(tmp, 'R', 'win-library', '4.6')
-            res = self._run('file.access <- function(names, mode = 0) rep(-1L, length(names))', user_lib)
-            self.assertEqual(res['user_lib_exists'], 'TRUE')
+            res = self._run(self.UNWRITABLE, str(user_lib), tmp)
+            self.assertTrue(user_lib.is_dir())
             self.assertEqual(Path(res['lib1']), user_lib.resolve())
 
     def test_user_library_is_left_alone_when_default_library_is_writable(self):
         with tempfile.TemporaryDirectory() as tmp:
             user_lib = Path(tmp, 'R', 'win-library', '4.6')
-            res = self._run('file.access <- function(names, mode = 0) rep(0L, length(names))', user_lib)
-            self.assertEqual(res['user_lib_exists'], 'FALSE')
+            res = self._run(self.WRITABLE, str(user_lib), tmp)
+            self.assertFalse(user_lib.exists())
             self.assertNotEqual(Path(res['lib1']), user_lib.resolve())
 
-    def test_binaries_only_on_windows_and_macos_without_a_toolchain(self):
-        for sysname in ('Windows', 'Darwin'):
-            with self.subTest(sysname=sysname), tempfile.TemporaryDirectory() as tmp:
-                mocks = (
-                    f'Sys.info <- function() c(sysname = "{sysname}")\n'
-                    'Sys.which <- function(names) setNames(rep("", length(names)), names)'
-                )
-                res = self._run(mocks, Path(tmp, 'lib'))
-                self.assertEqual(res['compile'], 'never')
+    @unittest.skipUnless(os.name == 'nt', 'the folder-creation writability probe is only used on Windows')
+    def test_windows_trusts_the_folder_creation_probe_over_file_access(self):
+        # install.packages() itself ignores file.access() on Windows ("unreliable on Windows, especially >= Vista").
+        mocks = (
+            'file.access <- function(names, mode = 0) rep(0L, length(names))\n'
+            'dir.create <- function(path, ...) if (grepl("_test_dir_", path)) FALSE else base::dir.create(path, ...)\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            user_lib = Path(tmp, 'R', 'win-library', '4.6')
+            res = self._run(mocks, str(user_lib), tmp)
+            self.assertEqual(Path(res['lib1']), user_lib.resolve())
 
-    def test_source_builds_still_allowed_with_a_toolchain_or_on_linux(self):
-        cases = {
-            'Windows with toolchain': (
-                'Sys.info <- function() c(sysname = "Windows")\n'
-                'Sys.which <- function(names) setNames(rep("/bin/tool", length(names)), names)'
-            ),
-            'Linux without toolchain': (
-                'Sys.info <- function() c(sysname = "Linux")\n'
-                'Sys.which <- function(names) setNames(rep("", length(names)), names)'
-            ),
-        }
-        for case, mocks in cases.items():
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                res = self._run(mocks, Path(tmp, 'lib'))
-                self.assertNotEqual(res['compile'], 'never')
+    def test_disabled_or_relative_user_library_is_never_created(self):
+        # R_LIBS_USER=NULL deliberately disables the user library; a relative path would land in the working dir.
+        for user_lib in ('NULL', 'relative/lib', ''):
+            with self.subTest(user_lib=user_lib), tempfile.TemporaryDirectory() as tmp:
+                res = self._run(self.UNWRITABLE, user_lib, tmp)
+                self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['run.R'])
+                self.assertFalse(Path(res['lib1']).resolve().is_relative_to(Path(tmp).resolve()))
+
+    def test_binaries_preferred_on_windows_only(self):
+        for sysname in ('Windows', 'Darwin', 'Linux'):
+            with self.subTest(sysname=sysname), tempfile.TemporaryDirectory() as tmp:
+                res = self._run(f'Sys.info <- function() c(sysname = "{sysname}")\n', str(Path(tmp, 'lib')), tmp)
+                if sysname == 'Windows':
+                    self.assertEqual(res['compile'], 'never')
+                else:  # R's own default is left untouched
+                    self.assertNotEqual(res['compile'], 'never')
 
 
 if __name__ == '__main__':

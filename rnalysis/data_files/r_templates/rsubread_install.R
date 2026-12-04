@@ -5,9 +5,22 @@ options(timeout = max(300, getOption("timeout")))
 # falls back to the system library, which is often read-only (e.g. "C:/Program Files/R/..."). When the default
 # library is not writable, create the per-user library and install into it, as interactive R would offer to.
 local({
+    is_writable <- function(lib) {
+        if (.Platform$OS.type == "windows") {
+            # same probe install.packages uses: file.access() is unreliable on Windows
+            probe <- file.path(lib, paste0("_test_dir_", Sys.getpid()))
+            ok <- isTRUE(dir.create(probe, showWarnings = FALSE))
+            if (ok) unlink(probe, recursive = TRUE)
+            ok
+        } else {
+            file.access(lib, 2) == 0
+        }
+    }
     user_lib <- strsplit(Sys.getenv("R_LIBS_USER"), .Platform$path.sep, fixed = TRUE)[[1]][1]
-    if (!is.na(user_lib) && nzchar(user_lib) && file.access(.libPaths()[1], 2) != 0) {
-        user_lib <- path.expand(user_lib)
+    user_lib <- if (is.na(user_lib) || identical(user_lib, "NULL")) "" else path.expand(user_lib)
+    # "NULL" deliberately disables the user library; never create a relative path inside the working directory
+    is_absolute <- grepl("^(/|[A-Za-z]:[/\\]|[/\\]{2})", user_lib)
+    if (is_absolute && !is_writable(.libPaths()[1])) {
         if (!dir.exists(user_lib)) {
             dir.create(user_lib, recursive = TRUE, showWarnings = FALSE)
         }
@@ -16,9 +29,10 @@ local({
         }
     }
 })
-# Without a compiler toolchain (Rtools on Windows, Xcode command line tools on macOS), a source release that is
-# newer than the latest Windows/macOS binary build fails to compile. Install the (slightly older) binary instead.
-if (Sys.info()[["sysname"]] %in% c("Windows", "Darwin") && !all(nzchar(Sys.which(c("make", "gcc"))))) {
+# Most Windows users have no compiler toolchain (Rtools), so a source release that is newer than the latest
+# Windows binary build fails to compile. Install the (slightly older) binary instead. (macOS already prefers the
+# binary in this situation, and Linux installs from source.)
+if (Sys.info()[["sysname"]] == "Windows") {
     options(install.packages.compile.from.source = "never")
 }
 # --- END RNAlysis R library setup ---
