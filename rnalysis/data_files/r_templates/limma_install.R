@@ -1,5 +1,3 @@
-options(timeout = max(300, getOption("timeout")))
-
 pgks <- list("statmod")
 for (pkg in pgks) {
     tryCatch(

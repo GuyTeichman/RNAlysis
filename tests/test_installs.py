@@ -1,3 +1,4 @@
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -207,3 +208,40 @@ def test_r_installer_propagates_internal_error_unchanged(monkeypatch, installer,
         installer()
     assert err.value is original
     assert "write permission to R's library folder" not in str(err.value)
+
+
+# --- Shared R pre-install setup ---------------------------------------------------------------------
+# Every bundled install script runs with install_setup.R prepended, so new tools get it automatically.
+
+R_INSTALLER_SCRIPTS = [
+    (install_limma, 'limma_install.R'),
+    (install_deseq2, 'deseq2_install.R'),
+    (install_rsubread, 'rsubread_install.R'),
+]
+
+
+@pytest.mark.parametrize('installer,script_name', R_INSTALLER_SCRIPTS)
+def test_r_installer_runs_template_with_shared_setup_prepended(monkeypatch, installer, script_name):
+    templates = Path(installs.__file__).parent.parent / 'data_files' / 'r_templates'
+    setup = templates.joinpath('install_setup.R').read_text(encoding='utf-8')
+    template = templates.joinpath(script_name).read_text(encoding='utf-8')
+    calls = []
+
+    def fake_run_r_script(script_path, r_installation_folder='auto'):
+        calls.append((Path(script_path), Path(script_path).read_text(encoding='utf-8'), r_installation_folder))
+
+    monkeypatch.setattr(installs.io, 'run_r_script', fake_run_r_script)
+    installer('some/R/folder')
+
+    assert len(calls) == 1
+    script_path, content, r_folder = calls[0]
+    assert content.startswith(setup)
+    assert content.endswith(template)
+    assert r_folder == 'some/R/folder'
+    # the assembled script is a temporary file, removed once R has run
+    assert not script_path.exists()
+
+
+def test_build_r_install_script_missing_template_is_internal_error():
+    with pytest.raises(InternalError):
+        installs._build_r_install_script('no_such_tool_install.R')
