@@ -2763,14 +2763,21 @@ def test_idmapping_400_backoff_is_capped(monkeypatch):
 # 404 ("Resource not found", captured live), never a 400. ERROR is terminal: re-polling the same jobId
 # never clears it. But /idmapping/run re-runs a job whose cached status is ERROR (jobIds are a
 # deterministic hash of the request, so resubmitting the same ids returns the same jobId and resets it).
-_UNIPROT_JOB_ERROR_400_BODY = Path('tests/test_files/uniprot_idmapping_status_job_error_400.json').read_text()
-_UNIPROT_UNKNOWN_JOB_404_BODY = Path('tests/test_files/uniprot_idmapping_status_unknown_job_404.json').read_text()
+def _uniprot_fixture(name: str) -> str:
+    """Read a captured UniProt response body from tests/test_files (resolved relative to this file and
+    read lazily, so neither the working directory nor a missing file can break module collection)."""
+    return (Path(__file__).parent / 'test_files' / name).read_text()
+
+
+def _job_error_400() -> dict:
+    return {'status_code': 400, 'text': _uniprot_fixture('uniprot_idmapping_status_job_error_400.json')}
+
+
 _IDMAPPING_RUN_URL = 'https://rest.uniprot.org/idmapping/run'
 _IDMAPPING_STATUS_URL = 'https://rest.uniprot.org/idmapping/status/JOB'
 _IDMAPPING_DETAILS_URL = 'https://rest.uniprot.org/idmapping/details/JOB'
 _IDMAPPING_RESULTS_LINK = 'https://rest.uniprot.org/idmapping/uniprotkb/results/JOB'
 _IDMAPPING_STREAM_URL = 'https://rest.uniprot.org/idmapping/uniprotkb/results/stream/JOB'
-_JOB_ERROR_400 = {'status_code': 400, 'text': _UNIPROT_JOB_ERROR_400_BODY}
 _JOB_READY = {'json': {'results': ['x']}}
 
 
@@ -2797,7 +2804,7 @@ def test_check_id_mapping_results_ready_job_error_400_is_not_repolled(monkeypatc
     # Raise the typed job-failed error at once, carrying UniProt's own error message.
     monkeypatch.setattr(io.time, 'sleep', lambda *args, **kwargs: None)
     with requests_mock.Mocker() as m:
-        status = m.get(_IDMAPPING_STATUS_URL, **_JOB_ERROR_400)
+        status = m.get(_IDMAPPING_STATUS_URL, **_job_error_400())
         with pytest.raises(IDMappingJobFailedError, match='Internal server error'):
             GeneIDTranslator.check_id_mapping_results_ready(requests.Session(), 'JOB', 0.1, verbose=False)
     assert status.call_count == 1
@@ -2826,7 +2833,7 @@ def test_fetch_mapping_results_resubmits_job_in_error_state(monkeypatch):
     # request makes UniProt re-run it (same jobId), after which it finishes normally.
     monkeypatch.setattr(io.time, 'sleep', lambda *args, **kwargs: None)
     with requests_mock.Mocker() as m:
-        run, status = _mock_idmapping_job(m, [_JOB_ERROR_400, _JOB_READY])
+        run, status = _mock_idmapping_job(m, [_job_error_400(), _JOB_READY])
         result = _bare_translator()._fetch_mapping_results('UniProtKB', 'WormBase', ('WBGene1',), requests.Session())
     assert run.call_count == 2  # submitted once, resubmitted once
     assert result is not None
@@ -2866,7 +2873,7 @@ def test_fetch_mapping_results_error_on_resubmission_propagates(monkeypatch):
     # If the resubmission itself is rejected (/idmapping/run errors), that error surfaces unchanged.
     monkeypatch.setattr(io.time, 'sleep', lambda *args, **kwargs: None)
     with requests_mock.Mocker() as m:
-        _mock_idmapping_job(m, [_JOB_ERROR_400])
+        _mock_idmapping_job(m, [_job_error_400()])
         run = m.post(_IDMAPPING_RUN_URL, [{'json': {'jobId': 'JOB'}}, {'status_code': 503}])
         with pytest.raises(requests.exceptions.HTTPError) as excinfo:
             _bare_translator()._fetch_mapping_results('UniProtKB', 'WormBase', ('WBGene1',), requests.Session())
@@ -2881,7 +2888,7 @@ def test_fetch_mapping_results_resubmission_budget_exhausted_raises_with_body(mo
     # unmappable), with UniProt's error message in it so the failure is diagnosable.
     monkeypatch.setattr(io.time, 'sleep', lambda *args, **kwargs: None)
     with requests_mock.Mocker() as m:
-        run, status = _mock_idmapping_job(m, [_JOB_ERROR_400])
+        run, status = _mock_idmapping_job(m, [_job_error_400()])
         with pytest.raises(IDMappingJobFailedError, match='Internal server error'):
             _bare_translator()._fetch_mapping_results('UniProtKB', 'WormBase', ('WBGene1',), requests.Session())
     assert run.call_count == GeneIDTranslator.JOB_RESUBMIT_MAX_RETRIES + 1
@@ -2915,7 +2922,9 @@ def test_fetch_mapping_results_non_400_error_is_unchanged(monkeypatch):
     # resubmitted: it propagates as the same HTTPError as before.
     monkeypatch.setattr(io.time, 'sleep', lambda *args, **kwargs: None)
     with requests_mock.Mocker() as m:
-        run, status = _mock_idmapping_job(m, [{'status_code': 404, 'text': _UNIPROT_UNKNOWN_JOB_404_BODY}])
+        run, status = _mock_idmapping_job(
+            m, [{'status_code': 404, 'text': _uniprot_fixture('uniprot_idmapping_status_unknown_job_404.json')}]
+        )
         with pytest.raises(requests.exceptions.HTTPError) as excinfo:
             _bare_translator()._fetch_mapping_results('UniProtKB', 'WormBase', ('WBGene1',), requests.Session())
     assert excinfo.value.response.status_code == 404
@@ -2942,11 +2951,127 @@ def test_fetch_mapping_results_resubmission_waits_are_bounded(monkeypatch):
     sleeps = []
     monkeypatch.setattr(io.time, 'sleep', lambda seconds: sleeps.append(seconds))
     with requests_mock.Mocker() as m:
-        _mock_idmapping_job(m, [_JOB_ERROR_400])
+        _mock_idmapping_job(m, [_job_error_400()])
         with pytest.raises(IDMappingJobFailedError):
             _bare_translator()._fetch_mapping_results('UniProtKB', 'WormBase', ('WBGene1',), requests.Session())
     assert len(sleeps) == GeneIDTranslator.JOB_RESUBMIT_MAX_RETRIES  # one wait before each resubmission
     assert all(0 < s <= GeneIDTranslator.JOB_RESUBMIT_MAX_BACKOFF for s in sleeps)
+
+
+# Slack over JOB_READY_TIMEOUT for the overall-deadline tests: one same-jobId 400 retry window (which
+# does not itself check the deadline) plus one capped poll interval.
+_DEADLINE_SLACK = 40
+
+
+@pytest.mark.unit
+def test_fetch_mapping_results_resubmissions_share_one_overall_deadline(monkeypatch):
+    # JOB_READY_TIMEOUT bounds the *whole* fetch, across resubmissions -- not each attempt separately
+    # (which would let 3 attempts take ~3x the bound and break PR #298's "about 10 minutes at most").
+    # Scenario: the job runs almost the whole budget, errors, and the re-run job then never finishes.
+    now = _fake_monotonic_clock(monkeypatch)
+    monkeypatch.setattr(GeneIDTranslator, 'JOB_READY_TIMEOUT', 100.0)
+    errored = [False]
+
+    def status_callback(request, context):
+        if now[0] >= 90 and not errored[0]:
+            errored[0] = True
+            context.status_code = 400
+            return _uniprot_fixture('uniprot_idmapping_status_job_error_400.json')
+        return '{"jobStatus": "RUNNING"}'
+
+    with requests_mock.Mocker() as m:
+        _mock_idmapping_job(m, [{'text': status_callback}])
+        with pytest.raises((IDMappingTimeoutError, IDMappingJobFailedError)):
+            _bare_translator()._fetch_mapping_results('UniProtKB', 'WormBase', ('WBGene1',), requests.Session())
+    assert errored[0]  # the scenario actually reached the ERROR + resubmission path
+    assert now[0] <= GeneIDTranslator.JOB_READY_TIMEOUT + _DEADLINE_SLACK
+
+
+@pytest.mark.unit
+def test_fetch_mapping_results_does_not_resubmit_once_the_deadline_is_spent(monkeypatch):
+    # If the job errors after the overall budget is already spent, give up instead of resubmitting.
+    now = _fake_monotonic_clock(monkeypatch)
+    monkeypatch.setattr(GeneIDTranslator, 'JOB_READY_TIMEOUT', 100.0)
+
+    def status_callback(request, context):
+        if now[0] >= 99:
+            context.status_code = 400
+            return _uniprot_fixture('uniprot_idmapping_status_job_error_400.json')
+        return '{"jobStatus": "RUNNING"}'
+
+    with requests_mock.Mocker() as m:
+        run, status = _mock_idmapping_job(m, [{'text': status_callback}])
+        with pytest.raises(IDMappingJobFailedError, match='Internal server error'):
+            _bare_translator()._fetch_mapping_results('UniProtKB', 'WormBase', ('WBGene1',), requests.Session())
+    assert run.call_count == 1
+    assert now[0] <= GeneIDTranslator.JOB_READY_TIMEOUT + _DEADLINE_SLACK
+
+
+@pytest.mark.unit
+def test_check_id_mapping_results_ready_accepts_a_custom_timeout(monkeypatch):
+    # The per-call wait bound is an optional argument defaulting to JOB_READY_TIMEOUT.
+    now = _fake_monotonic_clock(monkeypatch)
+    with requests_mock.Mocker() as m:
+        m.get(_IDMAPPING_STATUS_URL, json={'jobStatus': 'RUNNING'})
+        with pytest.raises(IDMappingTimeoutError):
+            GeneIDTranslator.check_id_mapping_results_ready(requests.Session(), 'JOB', 3.0, verbose=False, timeout=10)
+    assert now[0] < 20
+
+
+@pytest.mark.unit
+def test_fetch_mapping_results_resubmits_after_status_retry_error(monkeypatch):
+    # An ERROR job with no error list makes UniProt answer status with HTTP 500. The session's urllib3
+    # Retry (500 is in RETRIES' status_forcelist) then gives up with requests' RetryError, which used
+    # to escape get_mapping_results and crash the analysis. Treat it as a failed job: resubmit.
+    monkeypatch.setattr(io.time, 'sleep', lambda *args, **kwargs: None)
+    with requests_mock.Mocker() as m:
+        run, status = _mock_idmapping_job(
+            m, [{'exc': requests.exceptions.RetryError('too many 500 error responses')}, _JOB_READY]
+        )
+        result = _bare_translator()._fetch_mapping_results('UniProtKB', 'WormBase', ('WBGene1',), requests.Session())
+    assert run.call_count == 2
+    assert result is not None
+
+
+@pytest.mark.unit
+def test_fetch_mapping_results_persistent_5xx_degrades_to_job_failed(monkeypatch):
+    # A persistent 5xx (as a RetryError, or a plain 5xx HTTPError when the adapter doesn't retry) on the
+    # status poll ends as IDMappingJobFailedError -- which get_mapping_results degrades gracefully on --
+    # once the resubmission budget is spent, never as an uncaught crash.
+    monkeypatch.setattr(io.time, 'sleep', lambda *args, **kwargs: None)
+    with requests_mock.Mocker() as m:
+        run, status = _mock_idmapping_job(m, [{'status_code': 500, 'text': '{"jobStatus":"ERROR"}'}])
+        with pytest.raises(IDMappingJobFailedError, match='500'):
+            _bare_translator()._fetch_mapping_results('UniProtKB', 'WormBase', ('WBGene1',), requests.Session())
+    assert run.call_count == GeneIDTranslator.JOB_RESUBMIT_MAX_RETRIES + 1
+
+
+@pytest.mark.unit
+def test_get_mapping_results_degrades_on_status_retry_error(tmp_path, monkeypatch):
+    # End to end: a status RetryError that never clears degrades to "no results" with a warning.
+    monkeypatch.setattr(io.time, 'sleep', lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        io, '_read_translation_cache', lambda *a, **k: pl.DataFrame(schema=TRANSLATION_CACHE_SCHEMA).lazy()
+    )
+    written = []
+    monkeypatch.setattr(io, '_write_translation_cache_fragment', lambda *a, **k: written.append(a))
+    tr = _bare_translator()
+    tr.verbose = True
+    tr.id_dicts = ({'UniProtKB': 'UniProtKB'}, {'WormBase': 'WormBase'})
+    with requests_mock.Mocker() as m:
+        _mock_idmapping_job(m, [{'exc': requests.exceptions.RetryError('too many 500 error responses')}])
+        with pytest.warns(UserWarning, match='retried next time'):
+            result = tr.get_mapping_results('UniProtKB', 'WormBase', ['WBGene1'], requests.Session())
+    assert result is None
+    assert written == []  # nothing recorded as unmappable
+
+
+@pytest.mark.unit
+def test_error_body_snippet_collapses_whitespace():
+    # An HTML (or pretty-printed) error body must not spread a GUI warning over dozens of lines.
+    response = requests.Response()
+    response._content = b'<html>\n  <body>\n\n    <h1>Bad   Request</h1>\n  </body>\n</html>\n'
+    assert GeneIDTranslator._error_body_snippet(response) == '<html> <body> <h1>Bad Request</h1> </body> </html>'
 
 
 def test_get_id_mapping_results_search_streams_uniprotkb_target():
