@@ -2,6 +2,7 @@ import os
 import platform
 import shutil
 import subprocess
+import tempfile
 import warnings
 from pathlib import Path
 from shutil import copyfileobj
@@ -10,6 +11,7 @@ from urllib.request import urlopen
 
 import tenacity
 
+from rnalysis.exceptions import InternalError
 from rnalysis.utils import io
 
 try:
@@ -118,6 +120,27 @@ def install_picard():
     print('Done')
 
 
+R_TEMPLATES_DIR = Path(__file__).parent.parent.joinpath('data_files/r_templates')
+R_INSTALL_SETUP_SCRIPT = 'install_setup.R'
+
+
+def _build_r_install_script(script_name: str) -> str:
+    """
+    Assemble a bundled R package-installation script: the shared pre-install setup
+    (``install_setup.R``: download timeout, a writable package library, binary packages on Windows)
+    followed by the tool-specific template. Every installer gets the setup this way, so it is never
+    copy-pasted into individual templates.
+    """
+    parts = []
+    for name in (R_INSTALL_SETUP_SCRIPT, script_name):
+        path = R_TEMPLATES_DIR.joinpath(name)
+        if not path.is_file():
+            raise InternalError(f'Could not find the requested R script: {path.as_posix()}')
+        parts.append(path.read_text(encoding='utf-8'))
+    setup, template = parts
+    return setup + ('' if setup.endswith('\n') else '\n') + '\n' + template
+
+
 def _run_r_installer(
     script_name: str, package_name: str, r_installation_folder: Union[str, Path, Literal['auto']] = 'auto'
 ):
@@ -131,9 +154,12 @@ def _run_r_installer(
     RNAlysis bug rather than an environment problem (for example a missing bundled script, which
     raises :class:`~rnalysis.exceptions.InternalError`) are deliberately left to propagate as-is.
     """
-    script_path = Path(__file__).parent.parent.joinpath(f'data_files/r_templates/{script_name}')
+    script = _build_r_install_script(script_name)
     try:
-        io.run_r_script(script_path, r_installation_folder)
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = Path(tmp, script_name)
+            script_path.write_text(script, encoding='utf-8')
+            io.run_r_script(script_path, r_installation_folder)
     except ChildProcessError as e:
         raise ChildProcessError(
             f'Failed to install {package_name}. '

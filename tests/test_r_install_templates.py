@@ -5,21 +5,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from rnalysis.utils.installs import _build_r_install_script
+
 TEMPLATE_DIR = Path(__file__).parents[1] / 'rnalysis' / 'data_files' / 'r_templates'
+SETUP_SCRIPT = TEMPLATE_DIR / 'install_setup.R'
 R_INSTALL_TEMPLATES = [
     ('limma_install.R', 'limma'),
     ('deseq2_install.R', 'DESeq2'),
     ('rsubread_install.R', 'Rsubread'),
 ]
 RSCRIPT = shutil.which('Rscript')
-SETUP_BEGIN = '# --- BEGIN RNAlysis R library setup'
-SETUP_END = '# --- END RNAlysis R library setup'
-
-
-def _setup_block(script: str) -> str:
-    start = script.index(SETUP_BEGIN)
-    end = script.index(SETUP_END, start)
-    return script[start : script.index('\n', end) + 1]
 
 
 class RInstallTemplateTests(unittest.TestCase):
@@ -35,47 +30,51 @@ class RInstallTemplateTests(unittest.TestCase):
                 self.assertLess(script.index(install_call), script.index(load_check))
                 self.assertIn(f'stop("Failed to install {package_name}. The package is still unavailable.")', script)
 
-    def test_install_templates_raise_download_timeout_and_remain_balanced(self):
+    def test_install_scripts_raise_download_timeout_and_remain_balanced(self):
         for script_name, _ in R_INSTALL_TEMPLATES:
             with self.subTest(script_name=script_name):
-                script = TEMPLATE_DIR.joinpath(script_name).read_text(encoding='utf-8')
+                script = _build_r_install_script(script_name)
 
                 self.assertIn('options(timeout = max(300, getOption("timeout")))', script)
                 self.assertEqual(script.count('{'), script.count('}'))
                 self.assertEqual(script.count('('), script.count(')'))
 
-    @unittest.skipUnless(RSCRIPT, 'Rscript is required to parse R install templates')
-    def test_install_templates_parse_as_r(self):
+    def test_install_scripts_start_with_the_shared_setup_before_any_install(self):
+        setup = SETUP_SCRIPT.read_text(encoding='utf-8')
         for script_name, _ in R_INSTALL_TEMPLATES:
             with self.subTest(script_name=script_name):
+                template = TEMPLATE_DIR.joinpath(script_name).read_text(encoding='utf-8')
+                script = _build_r_install_script(script_name)
+
+                self.assertTrue(script.startswith(setup))
+                self.assertTrue(script.endswith(template))
+                # the setup lives only in install_setup.R, never copy-pasted into a tool's template
+                self.assertNotIn('R_LIBS_USER', template)
+                self.assertNotIn('install.packages.compile.from.source', template)
+                self.assertNotIn('options(timeout', template)
+
+    def test_setup_script_installs_nothing(self):
+        setup = SETUP_SCRIPT.read_text(encoding='utf-8')
+        self.assertNotIn('install.packages(', setup)
+        self.assertNotIn('BiocManager::install(', setup)
+
+    @unittest.skipUnless(RSCRIPT, 'Rscript is required to parse R install templates')
+    def test_install_scripts_parse_as_r(self):
+        for script_name, _ in R_INSTALL_TEMPLATES:
+            with self.subTest(script_name=script_name), tempfile.TemporaryDirectory() as tmp:
+                script_path = Path(tmp, script_name)
+                script_path.write_text(_build_r_install_script(script_name), encoding='utf-8')
                 subprocess.run(
-                    [
-                        RSCRIPT,
-                        '-e',
-                        'parse(file=commandArgs(trailingOnly = TRUE)[1])',
-                        TEMPLATE_DIR / script_name,
-                    ],
+                    [RSCRIPT, '-e', 'parse(file=commandArgs(trailingOnly = TRUE)[1])', script_path],
                     check=True,
                     capture_output=True,
                     text=True,
                 )
 
-    def test_install_templates_share_one_library_setup_block_before_any_install(self):
-        blocks = set()
-        for script_name, _ in R_INSTALL_TEMPLATES:
-            with self.subTest(script_name=script_name):
-                script = TEMPLATE_DIR.joinpath(script_name).read_text(encoding='utf-8')
-                self.assertIn(SETUP_BEGIN, script)
-                block_end = script.index(SETUP_END)
-                for install_call in ('install.packages(', 'BiocManager::install('):
-                    self.assertLess(block_end, script.index(install_call))
-                blocks.add(_setup_block(script))
-        self.assertEqual(len(blocks), 1, 'the library setup block must be identical in every install template')
-
 
 @unittest.skipUnless(RSCRIPT, 'Rscript is required to run the R library setup block')
 class RLibrarySetupBehaviourTests(unittest.TestCase):
-    """Run the shared setup block under Rscript, with OS/filesystem probes mocked from the global env."""
+    """Run the shared install_setup.R under Rscript, with OS/filesystem probes mocked from the global env."""
 
     # The default library's writability is probed with file.access() (Unix) and, like install.packages() does on
     # Windows, by trying to create a '_test_dir_<pid>' folder in it. These mocks drive both probes.
@@ -89,10 +88,10 @@ class RLibrarySetupBehaviourTests(unittest.TestCase):
     )
 
     def _run(self, mocks: str, user_lib: str, cwd: str) -> dict:
-        block = _setup_block(TEMPLATE_DIR.joinpath('deseq2_install.R').read_text(encoding='utf-8'))
+        block = SETUP_SCRIPT.read_text(encoding='utf-8')
         report = (
-            'cat("lib1=", normalizePath(.libPaths()[1], winslash = "/", mustWork = FALSE), "\n", sep = "")\n'
-            'cat("compile=", format(getOption("install.packages.compile.from.source")), "\n", sep = "")\n'
+            'cat("lib1=", normalizePath(.libPaths()[1], winslash = "/", mustWork = FALSE), "\\n", sep = "")\n'
+            'cat("compile=", format(getOption("install.packages.compile.from.source")), "\\n", sep = "")\n'
         )
         script = Path(cwd, 'run.R')
         script.write_text(mocks + '\n' + block + report, encoding='utf-8')
