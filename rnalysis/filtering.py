@@ -1990,7 +1990,7 @@ class Filter:
         else:
             # return just the number of genes/indices belonging to each biotype
             return (
-                ref_df.filter(pl.first().is_in(self.df.select(pl.first()).to_series()))
+                ref_df.filter(pl.first().is_in(self.df.select(pl.first()).to_series().implode()))
                 .group_by(pl.last())
                 .len(name='count')
             )
@@ -6385,13 +6385,13 @@ class CountFilter(Filter):
         for component in components:
             loading = loadings.select(pl.first(), pl.col(str(component))).sort(pl.col(str(component)))
             top = self._inplace(
-                self.df.filter(pl.first().is_in(loading.tail(n_genes).select(pl.first()).to_series())),
+                self.df.filter(pl.first().is_in(loading.tail(n_genes).select(pl.first()).to_series().implode())),
                 opposite=False,
                 inplace=False,
                 suffix=f'_top{gene_fraction}PC{component}',
             )
             bottom = self._inplace(
-                self.df.filter(pl.first().is_in(loading.head(n_genes).select(pl.first()).to_series())),
+                self.df.filter(pl.first().is_in(loading.head(n_genes).select(pl.first()).to_series().implode())),
                 opposite=False,
                 inplace=False,
                 suffix=f'_bottom{gene_fraction}PC{component}',

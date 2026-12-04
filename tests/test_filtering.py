@@ -3727,26 +3727,39 @@ def test_numeric_columns_selects_every_numeric_dtype_in_order(basic_countfilter)
 
 
 def test_count_filter_from_folder_merges_last_column_of_each_file():
-    # Pins the Polars-1.x output: accumulating into an empty pl.DataFrame() raised a ShapeError under Polars 2.
+    # Pins the output of the original code under Polars 1.43 (accumulating into an empty pl.DataFrame() raised a
+    # ShapeError under Polars 2). Note this legacy reader treats each file's first line as a header and keeps no
+    # gene-ID column -- pre-existing behavior, deliberately left unchanged here.
     counts = CountFilter.from_folder('tests/test_files/test_count_from_folder')
-    expected = pl.concat(
-        [
-            pl.read_csv(f'tests/test_files/test_count_from_folder/{stem}.txt', separator='\t').select(
-                pl.last().alias(stem)
-            )
-            for stem in ('file1', 'file2')
-        ],
-        how='horizontal',
+    expected = pl.DataFrame(
+        {
+            'file1': [1, 1, 18, 1, 3, 6, 0, 1, 177, 32, 12, 1, 121, 100],
+            'file2': [2, 3, 16, 24, 7, 5, 0, 0, 134, 18, 25, 0, 347, 131],
+        }
     )
     assert counts.df.equals(expected)
 
 
-def test_normalize_tmm_emits_no_ambiguous_is_in_deprecation(basic_countfilter):
+@pytest.mark.parametrize(
+    'operation',
+    [
+        pytest.param(lambda cf: cf.normalize_tmm(inplace=False), id='normalize_tmm'),
+        pytest.param(
+            lambda cf: cf.filter_low_reads(1, inplace=False).split_by_principal_components(1, 0.32),
+            id='split_by_principal_components',
+        ),
+        pytest.param(
+            lambda cf: CountFilter('tests/test_files/counted_biotype.csv').biotypes_from_ref_table(ref=__biotype_ref__),
+            id='biotypes_from_ref_table',
+        ),
+    ],
+)
+def test_no_ambiguous_is_in_deprecation(basic_countfilter, operation):
     # Polars 2 deprecates `is_in(<Series of the same dtype>)` as ambiguous; the membership test must be explicit.
     import warnings
 
-    # (recorded, not escalated to errors: Polars emits it from inside collect(), which swallows a raised warning)
+    # (recorded, not escalated to errors: Polars can emit it from inside collect(), which swallows a raised warning)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
-        basic_countfilter.normalize_tmm(inplace=False)
+        operation(basic_countfilter)
     assert not [w for w in caught if '`is_in` with a collection' in str(w.message)]

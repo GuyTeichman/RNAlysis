@@ -1902,14 +1902,16 @@ class PhylomeDBOrthologMapper:
         # Remove the zipped file
         os.remove(local_zip_file)
 
+        # keep only columns 0 and 2 and name them by position (Polars 2 validates `new_columns` against
+        # every column in the file, not just the selected ones, so it can't be used with a column subset)
         df = pl.read_csv(
             cache_file.with_suffix('.txt'),
             separator='\t',
             columns=[0, 2],
-            new_columns=['#extid', 'protid'],
             has_header=False,
             skip_rows=1,
         )
+        df = df.rename(dict(zip(df.columns, ['#extid', 'protid'])))
         # cache file locally
         save_table(df, cache_file)
         return df
