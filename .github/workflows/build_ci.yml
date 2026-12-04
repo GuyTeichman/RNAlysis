@@ -150,7 +150,26 @@ jobs:
                 run: sudo apt-get install libcurl4-openssl-dev
             -   name: Install cURL on Windows
                 if: runner.os == 'Windows'
-                run: choco install openssl
+                # Added in 2022 together with RCurl in deseq2_install.R. It is probably redundant today
+                # (CRAN ships Windows binaries of RCurl/curl, and Rtools bundles its own libcurl/openssl
+                # for source builds), but that can't be confirmed without a cold R-library cache, so it
+                # is kept and hardened instead of removed. Run 40317923240 hung ~45 min in the
+                # chocolatey install script (choco's default --execution-timeout is 2700s) and failed
+                # every Windows job; it normally takes ~2 min. So: non-interactive flags, a short
+                # per-attempt execution timeout, a retry loop, a step timeout, and continue-on-error
+                # (if openssl is ever really missing, the R package install fails loudly later anyway).
+                timeout-minutes: 20
+                continue-on-error: true
+                run: |
+                    for ($attempt = 1; $attempt -le 3; $attempt++) {
+                        choco install openssl -y --no-progress --execution-timeout=300
+                        if ($LASTEXITCODE -eq 0) { exit 0 }
+                        Write-Output "::warning::choco install openssl failed (attempt $attempt/3) - retrying in 15s"
+                        Start-Sleep -Seconds 15
+                    }
+                    Write-Output "::error::choco install openssl failed after 3 attempts"
+                    exit 1
+                shell: pwsh
             -   name: Install libxml on MacOS
                 if: runner.os == 'macOS'
                 run: brew install libxml2
@@ -255,9 +274,15 @@ jobs:
                         pyproject.toml
             -   name: Install dependencies
                 # UV_SYSTEM_PYTHON=1 (job env) makes these install into the setup-python interpreter.
+                # --only-binary isal: isal (rnalysis[all] -> cutadapt -> xopen -> isal) is a C extension
+                # that does not build from source on the Windows runners. isal 1.9.0 published its sdist
+                # ~21h before its Windows wheels, and in that window every Windows job failed with
+                # "Failed to build isal==1.9.0 ... [WinError 2]" (run 41458934521). With this flag, uv
+                # treats wheel-less versions as unavailable and resolves to the newest isal that has a
+                # wheel for the platform. Harmless on Linux/macOS, where wheels are published promptly.
                 run: |
-                    uv pip install --upgrade -r requirements_dev.txt
-                    uv pip install .[all]
+                    uv pip install --upgrade --only-binary isal -r requirements_dev.txt
+                    uv pip install --only-binary isal .[all]
             -   name: Prepare R library cache dir
                 # R only puts an R_LIBS entry on .libPaths() (and installs there) if the dir exists.
                 run: python -c "import os, pathlib; pathlib.Path(os.environ['R_LIBS']).mkdir(parents=True, exist_ok=True)"
