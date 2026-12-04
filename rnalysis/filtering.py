@@ -4617,22 +4617,22 @@ class CountFilter(Filter):
         gene_lengths_kbp = self._gene_len_kbp(gtf_file, feature_type, method)
         numeric_cols = self._numeric_columns
 
-        tmp_df = self.df.join(gene_lengths_kbp, left_on=self.df.columns[0], right_on='gene', how='left')
-        for this_col in numeric_cols:
-            tmp_df = tmp_df.with_columns(tmp_df.select(pl.col(this_col).truediv(pl.nth(-1)).alias(this_col)))
-        tmp_df = tmp_df.drop('length')
-
-        lib_coefs = tmp_df.drop(cs.first()).sum() / (10**6)
-        scaling_factors = tmp_df.select(pl.first()).with_columns(
-            pl.DataFrame({key: gene_lengths_kbp.select(pl.nth(-1)) for key in numeric_cols})
+        tmp_df = self.df.join(
+            gene_lengths_kbp,
+            left_on=self.df.columns[0],
+            right_on='gene',
+            how='left',
+            maintain_order='left',
         )
-
+        length_col = tmp_df.columns[-1]
         for this_col in numeric_cols:
-            scaling_factors = scaling_factors.with_columns(
-                scaling_factors.select(
-                    pl.col(this_col).mul(lib_coefs.select(pl.col(this_col)).to_series()).alias(this_col)
-                )
-            )
+            tmp_df = tmp_df.with_columns(tmp_df.select(pl.col(this_col).truediv(pl.col(length_col)).alias(this_col)))
+
+        lib_coefs = tmp_df.select(numeric_cols).sum() / (10**6)
+        scaling_factors = tmp_df.select(
+            pl.first(),
+            *(pl.col(length_col).mul(lib_coefs[this_col].item()).alias(this_col) for this_col in numeric_cols),
+        )
 
         new_df = self._norm_scaling_factors(scaling_factors)
         if return_scaling_factors:

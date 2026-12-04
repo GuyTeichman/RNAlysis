@@ -137,20 +137,40 @@ jobs:
                 uses: actions/cache@v6
                 with:
                     path: ${{ github.workspace }}/.r-libs
-                    key: r-libs-${{ runner.os }}-R4.4-${{ hashFiles('rnalysis/data_files/r_templates/*_install.R') }}
+                    key: r-libs-${{ runner.os }}-R4.4-${{ hashFiles('rnalysis/data_files/r_templates/*_install.R', 'rnalysis/data_files/r_templates/install_setup.R') }}
                     restore-keys: |
                         r-libs-${{ runner.os }}-R4.4-
             -   name: Install homebrew on Linux
                 if: runner.os == 'Linux'
                 # Pinned to a commit SHA (tag 2026.07.10.1): the moving `@master` ref is deprecated
                 # and warned on every run ("the master branch sync will stop"). Dependabot bumps this.
-                uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478
+                uses: Homebrew/actions/setup-homebrew@4790763c0a3ba4036f72634dc079c4a7dfcd4878
             -   name: Install cURL on Linux
                 if: runner.os == 'Linux'
                 run: sudo apt-get install libcurl4-openssl-dev
             -   name: Install cURL on Windows
                 if: runner.os == 'Windows'
-                run: choco install openssl
+                # Added in 2022 together with RCurl in deseq2_install.R. It is probably redundant today
+                # (CRAN ships Windows binaries of RCurl/curl, and Rtools bundles its own libcurl/openssl
+                # for source builds), but that can't be confirmed without a cold R-library cache, so it
+                # is kept and hardened instead of removed. Run 40317923240 hung ~45 min in the
+                # chocolatey install script (choco's default --execution-timeout is 2700s) and failed
+                # every Windows job; it normally takes ~2 min. So: non-interactive flags, a short
+                # per-attempt execution timeout, a retry loop, a step timeout, and continue-on-error
+                # (if openssl is ever really missing, the R package install fails loudly later anyway).
+                timeout-minutes: 20
+                continue-on-error: true
+                run: |
+                    for ($attempt = 1; $attempt -le 3; $attempt++) {
+                        choco install openssl -y --no-progress --execution-timeout=300
+                        # 1641/3010 = installed, reboot required/initiated: still a success for us.
+                        if ($LASTEXITCODE -in 0,1641,3010) { exit 0 }
+                        Write-Output "::warning::choco install openssl failed (attempt $attempt/3) - retrying in 15s"
+                        Start-Sleep -Seconds 15
+                    }
+                    Write-Output "::error::choco install openssl failed after 3 attempts"
+                    exit 1
+                shell: pwsh
             -   name: Install libxml on MacOS
                 if: runner.os == 'macOS'
                 run: brew install libxml2
@@ -195,7 +215,7 @@ jobs:
                          elif [ "$RUNNER_OS" == "macOS" ]; then
                               dl https://github.com/pachterlab/kallisto/releases/download/v0.51.1/kallisto_mac_m1-v0.51.1.tar.gz
                          elif [ "$RUNNER_OS" == "Windows" ]; then
-                              choco install wget -y
+                              choco install wget -y --no-progress --execution-timeout=300
                               dl https://github.com/pachterlab/kallisto/releases/download/v0.51.1/kallisto_windows-v0.51.1.tar.gz
                          else
                               echo "$RUNNER_OS not supported"
@@ -225,7 +245,7 @@ jobs:
                     if [ "$RUNNER_OS" == "Windows" ]; then
                          # Download only on a cache miss; the extracted dir is restored otherwise.
                          if [ ! -d "${GITHUB_WORKSPACE}/bowtie2-2.5.1-mingw-x86_64" ]; then
-                              choco install wget -y
+                              choco install wget -y --no-progress --execution-timeout=300
                               dl https://github.com/BenLangmead/bowtie2/releases/download/v2.5.1/bowtie2-2.5.1-mingw-x86_64.zip
                               7z x bowtie2-2.5.1-mingw-x86_64.zip
                          fi
@@ -247,17 +267,23 @@ jobs:
                 # built wheels itself (enable-cache), so setup-python's pip cache is no longer needed.
                 # Pinned to a full version on purpose: setup-uv no longer publishes a moving `@v9` major
                 # tag, so `@v9.0.0` (not `@v9`) is the correct current pin.
-                uses: astral-sh/setup-uv@v10.2.0
+                uses: astral-sh/setup-uv@v10.3.0
                 with:
                     enable-cache: true
                     cache-dependency-glob: |
                         requirements*.txt
-                        pyproject.toml
+                        setup.py
             -   name: Install dependencies
                 # UV_SYSTEM_PYTHON=1 (job env) makes these install into the setup-python interpreter.
+                # --only-binary isal,zlib-ng: both come in via rnalysis[all] -> cutadapt -> xopen and are
+                # C extensions that do not build from source on the Windows runners. isal 1.9.0 published
+                # its sdist ~21h before its Windows wheels, and in that window every Windows job failed
+                # with "Failed to build isal==1.9.0 ... [WinError 2]" (run 41458934521); zlib-ng has the
+                # same exposure. With this flag, uv treats wheel-less versions as unavailable and resolves
+                # to the newest version that has a wheel for the platform. Harmless on Linux/macOS.
                 run: |
-                    uv pip install --upgrade -r requirements_dev.txt
-                    uv pip install .[all]
+                    uv pip install --upgrade --only-binary isal,zlib-ng -r requirements_dev.txt
+                    uv pip install --only-binary isal,zlib-ng .[all]
             -   name: Prepare R library cache dir
                 # R only puts an R_LIBS entry on .libPaths() (and installs there) if the dir exists.
                 run: python -c "import os, pathlib; pathlib.Path(os.environ['R_LIBS']).mkdir(parents=True, exist_ok=True)"
