@@ -137,7 +137,7 @@ Before you submit a pull request, check that it meets these guidelines:
    your new functionality into a function with a docstring, and add the
    feature to the list in README.rst.
 3. Open the pull request against the ``development`` branch.
-4. The pull request should work across the supported Python versions (currently 3.10 - 3.14)
+4. The pull request should work across the supported Python versions (currently 3.11 - 3.14)
    on Windows, macOS, and Linux. GitHub Actions runs this matrix automatically on every pull
    request; make sure all jobs pass. Coverage is reported at
    https://coveralls.io/github/GuyTeichman/RNAlysis.

@@ -3511,6 +3511,31 @@ class TestPhylomeDBOrthologMapperOffline:
         df = PhylomeDBOrthologMapper._load_id_conversion_table()
         assert df.columns == ['#extid', 'protid'] and df.height == len(self.ID_ROWS)
 
+    def test_load_id_conversion_table_parses_fresh_download(self, cache_dir, monkeypatch):
+        # Offline: fake the FTP download of PhylomeDB's gzipped, multi-column id_conversion table. Only
+        # columns 0 and 2 are kept. Under Polars 2, `new_columns` on a column subset raised a SchemaError.
+        import gzip as _gzip
+
+        content = (
+            '#extid\tdb\tprotid\ttaxid\n'
+            'WBGene00000001\tWormBase\tPhy0001\t6239\n'
+            'WBGene00000002\tWormBase\tPhy0002\t6239\n'
+        ).encode()
+
+        class FakeFTP:
+            def retrbinary(self, cmd, callback):
+                callback(_gzip.compress(content))
+
+            def quit(self):
+                pass
+
+        monkeypatch.setattr(PhylomeDBOrthologMapper, '_connect', staticmethod(lambda: FakeFTP()))
+        df = PhylomeDBOrthologMapper._load_id_conversion_table()
+        assert df.equals(
+            pl.DataFrame({'#extid': ['WBGene00000001', 'WBGene00000002'], 'protid': ['Phy0001', 'Phy0002']})
+        )
+        assert cache_dir.joinpath('phylomedb_id_conversion.parquet').exists()
+
     def test_taxon_map_full_last_wins(self, cache_dir):
         # duplicate protid1 (Pf2) collapses last-wins to (Pt3, 0.8).
         self._write_taxon_map(cache_dir, [('Pf1', 'Pt1', 0.9), ('Pf2', 'Pt2', 0.3), ('Pf2', 'Pt3', 0.8)])

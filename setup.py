@@ -68,7 +68,6 @@ if __name__ == '__main__':
             'License :: OSI Approved :: MIT License',
             'Natural Language :: English',
             'Programming Language :: Python :: 3 :: Only',
-            'Programming Language :: Python :: 3.10',
             'Programming Language :: Python :: 3.11',
             'Programming Language :: Python :: 3.12',
             'Programming Language :: Python :: 3.13',
@@ -80,7 +79,7 @@ if __name__ == '__main__':
         description='RNAlysis is an analysis software for RNA sequencing data. '
         'RNAlysis can help to filter, visualize, explore, analyze, and share your data. ',
         install_requires=requirements,
-        python_requires='>=3.10, <3.15',
+        python_requires='>=3.11, <3.15',
         license='MIT license',
         long_description=readme + '\n\n' + history,
         include_package_data=True,

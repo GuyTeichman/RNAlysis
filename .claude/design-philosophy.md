@@ -33,6 +33,14 @@ that an analysis can be re-run, audited, and reported exactly.
 - **Backward-compatible loading is a hard invariant:** old Pipeline YAMLs, sessions, and
   exported parameter files must keep loading in new versions.
 - The auto-generated report captures the full analysis path for transparency and publication.
+- **What "same result" means for floats.** Since the Polars 2 upgrade (4.3.1), RNAlysis's lazy
+  query plans run on Polars' streaming engine, whose parallel float reductions (sum/mean/std) are
+  not bit-reproducible run to run, and whose division is correctly rounded (the old in-memory
+  engine multiplied by the reciprocal). Measured drift is a few ULPs (≤ ~6e-16 relative). This was
+  an explicit maintainer decision: results must be identical in schema, row order, nulls and every
+  non-float value, and floats must agree to a relative tolerance of `1e-12` — test with
+  `polars.testing.assert_frame_equal(..., rel_tol=1e-12, abs_tol=0)`, not `.equals()`. Anything
+  larger than that is a real behavior change and must be justified in `HISTORY.rst`.
 
 ### 3. Reasonable defaults for everything
 Every function parameter should have a default that yields a sensible, correct analysis for a
@@ -73,6 +81,30 @@ what the defaults were.
   one name for scripts and a friendly name for the GUI.
 - **Deliberate parallelism/packaging choices** exist to satisfy universality across frozen and
   source environments; improve them without regressing either.
+
+### Polars idioms (lazy-first, Polars 2.x)
+
+- **Prefer one lazy plan per operation:** `df.lazy() ... .collect()`, `pl.scan_csv(...)` over
+  `read_csv` for files you then transform, `sink_*` for write-only pipelines. Collect once, at a
+  real materialization boundary (a filter's row count, `.df`, display, save) — see issue #139.
+- **Order is not free under streaming.** Streaming joins, `group_by` and `unpivot` do not keep row
+  order. Use `join(..., maintain_order='left')`, `group_by(..., maintain_order=True)`, or an
+  explicit `.sort(...)` whenever order reaches the user. Row-wise ops (`filter`, `select`,
+  `with_columns`, horizontal reducers) keep order.
+- **Never build a frame by `with_columns` onto an empty `pl.DataFrame()`** — it has height 0 in
+  Polars 2 and raises `ShapeError`. Collect the columns in a list and `pl.concat(..., how='horizontal')`.
+  Likewise, a zero-width `select(...)` has height 0; use `drop(...)` to keep the height.
+- **Select columns by dtype with selectors or `DataType` methods** (`cs.numeric()`,
+  `dtype.is_numeric()`), never the removed `pl.NUMERIC_DTYPES`/`pl.FLOAT_DTYPES` constants.
+- **Membership against a Series is explicit:** `is_in(series.implode())` (plain Python
+  collections are fine). Use horizontal reducers (`sum_horizontal`, `max_horizontal`,
+  `mean_horizontal`, `concat_list(...).list.*`) instead of row-wise Python; avoid
+  `map_elements` and pandas round-trips except where a library requires pandas.
+- **Removed in Polars 2 — don't reintroduce:** `GroupBy.count()` (→ `.len(name=...)`), `Expr.apply`,
+  `with_row_count`, `melt`, `str.concat`, `join(how='outer')` (→ `'full'`), `join_nulls=`,
+  `read_csv(dtypes=)`/`comment_char=`, `collect(streaming=...)` (→ `engine=`),
+  `concat(how='horizontal')` with unequal heights (→ `'horizontal_extend'`), `replace(return_dtype=)`
+  (→ `replace_strict`). Headerless reads now auto-name columns `column_0, column_1, ...`.
 
 ---
 

@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import matplotlib
 import pytest
 import yaml
+from polars.testing import assert_frame_equal
 
 from rnalysis import __version__
 from rnalysis.exceptions import InvalidTypeError, InvalidValueError, RNAlysisInputError
@@ -164,9 +165,13 @@ def test_describe(basic_countfilter, basic_deseqfilter):
     fc = FoldChangeFilter('tests/test_files/fc_1.csv', 'a', 'b')
     default_percentiles = (0.01, 0.25, 0.5, 0.75, 0.99)
     deciles = [i / 10 for i in range(1, 10)]
+    # Polars 2's describe() runs on the streaming engine, whose float reductions (e.g. std) aren't
+    # bit-reproducible run to run -- so compare floats to a last-ULPs relative tolerance, everything else exactly
     for filter_obj, df in zip([basic_countfilter, basic_deseqfilter, fc], [count_df, deseq_df, fc_df]):
-        assert filter_obj.describe().equals(df.describe(percentiles=default_percentiles))
-        assert filter_obj.describe(deciles).equals(df.describe(percentiles=deciles))
+        assert_frame_equal(
+            filter_obj.describe(), df.describe(percentiles=default_percentiles), rel_tol=1e-12, abs_tol=0
+        )
+        assert_frame_equal(filter_obj.describe(deciles), df.describe(percentiles=deciles), rel_tol=1e-12, abs_tol=0)
 
 
 def test_print_features_api(basic_countfilter):
@@ -3702,3 +3707,59 @@ def test_infer_table_type_sampling_limitation(tmp_path):
     assert infer_table_type(str(path)) == COUNT_KEY
     # the full in-memory frame sees the late negative -> Other (proving the above is a sampling effect)
     assert infer_table_type(df=full) == OTHER_KEY
+
+
+def test_numeric_columns_selects_every_numeric_dtype_in_order(basic_countfilter):
+    # Guards the Polars-version-independent dtype check (pl.NUMERIC_DTYPES was removed in Polars 2).
+    basic_countfilter.df = pl.DataFrame(
+        {
+            'gene': ['a', 'b'],
+            'i64': pl.Series([1, 2], dtype=pl.Int64),
+            'flag': [True, False],
+            'u8': pl.Series([1, 2], dtype=pl.UInt8),
+            'f32': pl.Series([1.0, 2.0], dtype=pl.Float32),
+            'label': ['x', 'y'],
+            'dec': pl.Series([1, 2], dtype=pl.Decimal(10, 2)),
+            'f64': [0.5, 1.5],
+        }
+    )
+    assert basic_countfilter._numeric_columns == ['i64', 'u8', 'f32', 'dec', 'f64']
+
+
+def test_count_filter_from_folder_merges_last_column_of_each_file():
+    # Pins the output of the original code under Polars 1.43 (accumulating into an empty pl.DataFrame() raised a
+    # ShapeError under Polars 2). Note this legacy reader treats each file's first line as a header and keeps no
+    # gene-ID column -- pre-existing behavior, deliberately left unchanged here.
+    counts = CountFilter.from_folder('tests/test_files/test_count_from_folder')
+    expected = pl.DataFrame(
+        {
+            'file1': [1, 1, 18, 1, 3, 6, 0, 1, 177, 32, 12, 1, 121, 100],
+            'file2': [2, 3, 16, 24, 7, 5, 0, 0, 134, 18, 25, 0, 347, 131],
+        }
+    )
+    assert counts.df.equals(expected)
+
+
+@pytest.mark.parametrize(
+    'operation',
+    [
+        pytest.param(lambda cf: cf.normalize_tmm(inplace=False), id='normalize_tmm'),
+        pytest.param(
+            lambda cf: cf.filter_low_reads(1, inplace=False).split_by_principal_components(1, 0.32),
+            id='split_by_principal_components',
+        ),
+        pytest.param(
+            lambda cf: CountFilter('tests/test_files/counted_biotype.csv').biotypes_from_ref_table(ref=__biotype_ref__),
+            id='biotypes_from_ref_table',
+        ),
+    ],
+)
+def test_no_ambiguous_is_in_deprecation(basic_countfilter, operation):
+    # Polars 2 deprecates `is_in(<Series of the same dtype>)` as ambiguous; the membership test must be explicit.
+    import warnings
+
+    # (recorded, not escalated to errors: Polars can emit it from inside collect(), which swallows a raised warning)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        operation(basic_countfilter)
+    assert not [w for w in caught if '`is_in` with a collection' in str(w.message)]

@@ -345,7 +345,7 @@ def standard_box_cox(
     _validate_box_cox_stability(box_cox_array, feature_names)
     res_array = _sklearn.preprocessing.StandardScaler().fit_transform(box_cox_array)
     if isinstance(data, pl.DataFrame):
-        return data.select(~cs.numeric()).with_columns(pl.DataFrame(res_array, schema=numeric_columns))
+        return data.drop(cs.numeric()).with_columns(pl.DataFrame(res_array, schema=numeric_columns))
     return res_array
 
 
@@ -374,9 +374,7 @@ def standard_log(data: Union[np.ndarray, pl.DataFrame]) -> Union[np.ndarray, pl.
     log_array = np.log2(array + 1)
     res_array = _sklearn.preprocessing.StandardScaler().fit_transform(log_array)
     if isinstance(data, pl.DataFrame):
-        return data.select(~cs.numeric()).with_columns(
-            pl.DataFrame(res_array, schema=data.select(cs.numeric()).columns)
-        )
+        return data.drop(cs.numeric()).with_columns(pl.DataFrame(res_array, schema=data.select(cs.numeric()).columns))
     return res_array
 
 
@@ -498,7 +496,7 @@ def standardize(data: Union[np.ndarray, pl.DataFrame]) -> Union[np.ndarray, pl.D
     if isinstance(data, pl.DataFrame):
         # only the numeric columns were transformed, so only their names may label the result -- passing every
         # column name (the gene-ID one included) raised a shape mismatch on any real RNAlysis table
-        return data.select(~cs.numeric()).with_columns(pl.DataFrame(res_array, schema=numeric_columns))
+        return data.drop(cs.numeric()).with_columns(pl.DataFrame(res_array, schema=numeric_columns))
     return res_array
 
 
