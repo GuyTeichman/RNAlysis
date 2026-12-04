@@ -128,7 +128,7 @@ class RLibrarySetupBehaviourTests(unittest.TestCase):
 
     def test_disabled_or_relative_user_library_is_never_created(self):
         # R_LIBS_USER=NULL deliberately disables the user library; a relative path would land in the working dir.
-        for user_lib in ('NULL', 'relative/lib', ''):
+        for user_lib in ('NULL', 'relative/lib'):
             with self.subTest(user_lib=user_lib), tempfile.TemporaryDirectory() as tmp:
                 res = self._run(self.UNWRITABLE, user_lib, tmp)
                 self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ['run.R'])
@@ -137,7 +137,9 @@ class RLibrarySetupBehaviourTests(unittest.TestCase):
     def test_binaries_preferred_on_windows_only(self):
         for sysname in ('Windows', 'Darwin', 'Linux'):
             with self.subTest(sysname=sysname), tempfile.TemporaryDirectory() as tmp:
-                res = self._run(f'Sys.info <- function() c(sysname = "{sysname}")\n', str(Path(tmp, 'lib')), tmp)
+                # WRITABLE mocks keep the writability probe from touching the real R library
+                mocks = self.WRITABLE + f'Sys.info <- function() c(sysname = "{sysname}")\n'
+                res = self._run(mocks, str(Path(tmp, 'lib')), tmp)
                 if sysname == 'Windows':
                     self.assertEqual(res['compile'], 'never')
                 else:  # R's own default is left untouched

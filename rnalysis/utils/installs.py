@@ -156,7 +156,7 @@ def _run_r_installer(
     """
     script = _build_r_install_script(script_name)
     try:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             script_path = Path(tmp, script_name)
             script_path.write_text(script, encoding='utf-8')
             io.run_r_script(script_path, r_installation_folder)

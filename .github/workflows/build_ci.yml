@@ -137,7 +137,7 @@ jobs:
                 uses: actions/cache@v6
                 with:
                     path: ${{ github.workspace }}/.r-libs
-                    key: r-libs-${{ runner.os }}-R4.4-${{ hashFiles('rnalysis/data_files/r_templates/*_install.R') }}
+                    key: r-libs-${{ runner.os }}-R4.4-${{ hashFiles('rnalysis/data_files/r_templates/*_install.R', 'rnalysis/data_files/r_templates/install_setup.R') }}
                     restore-keys: |
                         r-libs-${{ runner.os }}-R4.4-
             -   name: Install homebrew on Linux
