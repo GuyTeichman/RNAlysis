@@ -2542,18 +2542,33 @@ class GeneIDTranslator:
     REQUEST_DELAY_MILLIS = 250
     REQ_MAX_ENTRIES = 10
     RETRIES = RandomExpRetry(total=5, backoff_factor=0.25, status_forcelist=[500, 502, 503, 504])
-    # UniProt's idmapping *status* and *details* endpoints intermittently answer a valid jobId with a
-    # transient HTTP 400 (seen when a job is queried before it is fully registered, or under heavy
-    # concurrent load such as many parallel CI jobs). 400 is deliberately absent from RETRIES'
-    # status_forcelist because a 400 usually means a genuinely bad request, so we retry it only for
-    # these job endpoints (see _get_job_json_with_retry), a bounded number of times, with jittered
-    # exponential backoff capped at STATUS_POLL_MAX_BACKOFF so the total window stays bounded (~30s).
+    # UniProt's idmapping *status* endpoint answers HTTP 400 for a job in its ERROR state (see
+    # JOB_RESUBMIT_MAX_RETRIES below); an unknown, not-yet-registered or expired jobId is a 404, not a
+    # 400. Such a 400 has been seen to clear on its own -- most likely because a concurrent identical
+    # submission re-ran the errored job (jobIds are shared per request) -- so a 400 whose body does not
+    # identify the ERROR state is re-polled a bounded number of times, with jittered exponential backoff
+    # capped at STATUS_POLL_MAX_BACKOFF so the window stays bounded (~30s), before the job is resubmitted.
+    # 400 is deliberately absent from RETRIES' status_forcelist because a 400 usually means a genuinely
+    # bad request, so it is retried only for these job endpoints (see _get_job_json_with_retry).
     STATUS_POLL_MAX_RETRIES = 7
     STATUS_POLL_BACKOFF = 0.5
     STATUS_POLL_MAX_BACKOFF = 8
-    # Upper bound (wall-clock seconds since the first poll) on how long we wait for a single UniProt
-    # idmapping job to become ready. Measured against time.monotonic(), so it also covers time spent
-    # in _get_job_json_with_retry's transient-400 backoff, not just the between-poll sleeps. UniProt
+    # A *persistent* 400 on /idmapping/status is UniProt's terminal ERROR state, not a blip: the server
+    # (ebi-uniprot/uniprot-rest-api IdMappingJobController) answers status with 400 only for a job whose
+    # status is ERROR and that carries an error list -- e.g. when its backend (PIR) call failed under
+    # load. Re-polling the same jobId never clears it (an unknown/expired jobId is a 404, not a 400).
+    # But /idmapping/run re-runs a job whose cached status is ERROR (jobIds are a deterministic hash of
+    # the request, so the resubmission returns the same jobId), so we resubmit a bounded number of
+    # times, waiting a capped jittered backoff first, before giving up (see _fetch_mapping_results).
+    JOB_RESUBMIT_MAX_RETRIES = 2
+    JOB_RESUBMIT_BACKOFF = 2
+    JOB_RESUBMIT_MAX_BACKOFF = 8
+    # How much of an error response body to quote in a raised error (diagnosability, kept readable).
+    ERROR_BODY_MAX_CHARS = 500
+    # Upper bound (wall-clock seconds since the first submission) on how long we wait for a single
+    # UniProt idmapping job to become ready -- one budget shared by all of its resubmissions (see
+    # _fetch_mapping_results). Measured against time.monotonic(), so it also covers time spent in
+    # _get_job_json_with_retry's 400 backoff and between resubmissions, not just poll sleeps. UniProt
     # job latency is entirely server-side and usually sub-second, but a job can occasionally wedge in
     # a RUNNING state far longer than any legitimate job takes (measured legitimate worst-case ~3 min
     # for a normal-sized batch; a single un-chunked job of many thousands of ids -- see
@@ -2774,19 +2789,63 @@ class GeneIDTranslator:
         LazyFrame (``From``/``To``/``annotation_score``), or ``None`` when nothing usable came back
         (job not ready, or only a header row / empty response).
 
-        :raises IDMappingTimeoutError: if the job never reaches a terminal status within
-            ``JOB_READY_TIMEOUT``.
-        :raises IDMappingJobFailedError: if the job reaches a terminal status other than success.
-        """
-        job_id = self.submit_id_mapping(to_db, from_db, session, ids)
+        A job that fails on UniProt's side (any terminal non-success status, a status 400 that never
+        clears, or a status 5xx that the session's retries could not clear) is resubmitted up to
+        ``JOB_RESUBMIT_MAX_RETRIES`` times -- UniProt re-runs an errored job when the same request is
+        submitted again -- before giving up. ``JOB_READY_TIMEOUT`` is one overall budget for the whole
+        fetch, shared by every attempt: once it is spent, the job is not resubmitted again.
 
-        if self.check_id_mapping_results_ready(session, job_id, self.POLLING_INTERVAL, self.verbose):
+        :raises IDMappingTimeoutError: if the job never reaches a terminal status within the budget
+            (not resubmitted: resubmitting a still-running job returns that same job).
+        :raises IDMappingJobFailedError: if the job still fails after the resubmission budget (or the
+            time budget) is spent.
+        """
+        start = time.monotonic()  # one overall deadline for every attempt (see JOB_READY_TIMEOUT)
+        for attempt in range(self.JOB_RESUBMIT_MAX_RETRIES + 1):
+            job_id = self.submit_id_mapping(to_db, from_db, session, ids)
+            remaining = self.JOB_READY_TIMEOUT - (time.monotonic() - start)
+            try:
+                ready = self.check_id_mapping_results_ready(
+                    session, job_id, self.POLLING_INTERVAL, self.verbose, timeout=remaining
+                )
+                break
+            except (IDMappingJobFailedError, requests.exceptions.RequestException) as err:
+                if not self._is_failed_job_error(err):
+                    raise  # e.g. a 404 or a connection error is not a failed job -- surface it unchanged
+                backoff = min(self.JOB_RESUBMIT_BACKOFF * (2**attempt), self.JOB_RESUBMIT_MAX_BACKOFF)
+                backoff *= 0.5 + 0.5 * random.random()  # jitter
+                if attempt == self.JOB_RESUBMIT_MAX_RETRIES:
+                    raise IDMappingJobFailedError(
+                        f'UniProt ID mapping job (id={job_id}) kept failing after '
+                        f'{self.JOB_RESUBMIT_MAX_RETRIES} resubmission(s): {err}'
+                    ) from err
+                if time.monotonic() - start + backoff >= self.JOB_READY_TIMEOUT:
+                    raise IDMappingJobFailedError(
+                        f'UniProt ID mapping job (id={job_id}) failed, and there is no time left to resubmit it: {err}'
+                    ) from err
+                if self.verbose:
+                    print(f'UniProt ID mapping job (id={job_id}) failed ({err}); resubmitting it in {backoff:.1f}s')
+                time.sleep(backoff)
+
+        if ready:
             link = self.get_id_mapping_results_link(session, job_id, self.verbose)
             results = self.get_id_mapping_results_search(session, link)
             if results is None or len(results) <= 1:
                 return None
             return self._parse_id_mapping_tsv(results)
         return None
+
+    @staticmethod
+    def _is_failed_job_error(err: Exception) -> bool:
+        """Whether ``err``, raised while polling a job's status, means UniProt failed the job (so a
+        resubmission can re-run it): a terminal non-success status, a 400 that never cleared, or a 5xx
+        that the session's retries could not clear (an ERROR job without an error list answers 500)."""
+        if isinstance(err, (IDMappingJobFailedError, requests.exceptions.RetryError)):
+            return True
+        if isinstance(err, requests.exceptions.HTTPError) and err.response is not None:
+            status = err.response.status_code
+            return status == 400 or 500 <= status < 600
+        return False
 
     @staticmethod
     def submit_id_mapping(to_db: str, from_db: str, session: requests.Session, ids: Tuple[str, ...]):
@@ -2810,17 +2869,29 @@ class GeneIDTranslator:
     def _get_job_json_with_retry(session, url: str, verbose: bool = True):
         """GET a UniProt idmapping job endpoint, retrying transient HTTP 400s with jittered backoff.
 
-        A 400 on these job endpoints is (empirically) transient for a valid jobId -- seen when a job
-        is queried before it is fully registered, or under heavy concurrent load -- so retry it a
-        bounded number of times, with a capped jittered exponential backoff (the jitter also
-        de-synchronizes many parallel callers that bounced together). Any other error, or a 400 that
-        never clears, is re-raised so genuine failures still surface."""
+        UniProt answers a job's status with 400 when the job is in its ERROR state (an unknown or
+        not-yet-registered jobId is a 404). That 400 has been seen to clear on its own -- most likely
+        when a concurrent identical submission re-ran the job -- so a 400 whose body does not identify
+        the ERROR state is retried a bounded number of times, with a capped jittered exponential
+        backoff (the jitter also de-synchronizes many parallel callers). Any other error is re-raised
+        unchanged; a 400 that never clears is re-raised with UniProt's (truncated) response body in
+        the message, so genuine failures still surface and say why.
+
+        A 400 whose body reports ``jobStatus: ERROR`` is UniProt's terminal error state, which
+        re-polling cannot clear, so it raises :class:`IDMappingJobFailedError` at once instead."""
         for attempt in range(GeneIDTranslator.STATUS_POLL_MAX_RETRIES + 1):
             r = session.get(url, timeout=GeneIDTranslator.REQUEST_TIMEOUT)
             try:
                 r.raise_for_status()
-            except requests.exceptions.HTTPError:
-                if r.status_code == 400 and attempt < GeneIDTranslator.STATUS_POLL_MAX_RETRIES:
+            except requests.exceptions.HTTPError as err:
+                if r.status_code != 400:
+                    raise
+                body = GeneIDTranslator._error_body_snippet(r)
+                if GeneIDTranslator._is_job_error_state(r):
+                    raise IDMappingJobFailedError(
+                        f'UniProt reported the ID mapping job as failed (HTTP 400 from {url}): {body}'
+                    ) from err
+                if attempt < GeneIDTranslator.STATUS_POLL_MAX_RETRIES:
                     backoff = min(
                         GeneIDTranslator.STATUS_POLL_BACKOFF * (2**attempt), GeneIDTranslator.STATUS_POLL_MAX_BACKOFF
                     )
@@ -2829,8 +2900,26 @@ class GeneIDTranslator:
                         print(f'Transient HTTP 400 from UniProt idmapping ({url}); retrying in {backoff:.1f}s')
                     time.sleep(backoff)
                     continue
-                raise
+                raise requests.exceptions.HTTPError(f'{err} -- response body: {body}', response=r) from err
             return r
+
+    @staticmethod
+    def _error_body_snippet(response: requests.Response) -> str:
+        """Return ``response``'s body for an error message, truncated to ERROR_BODY_MAX_CHARS."""
+        text = ' '.join((response.text or '').split())  # collapse whitespace: keep e.g. HTML on one line
+        if not text:
+            return '<empty>'
+        limit = GeneIDTranslator.ERROR_BODY_MAX_CHARS
+        return text if len(text) <= limit else f'{text[:limit]}... [truncated]'
+
+    @staticmethod
+    def _is_job_error_state(response: requests.Response) -> bool:
+        """Whether ``response`` is UniProt's JobStatusResponse for a job in its terminal ERROR state."""
+        try:
+            body = response.json()
+        except ValueError:
+            return False
+        return isinstance(body, dict) and body.get('jobStatus') == 'ERROR'
 
     @staticmethod
     def _poll_mapping_status(session, job_id: str, verbose: bool = True):
@@ -2839,7 +2928,17 @@ class GeneIDTranslator:
         return GeneIDTranslator._get_job_json_with_retry(session, url, verbose)
 
     @staticmethod
-    def check_id_mapping_results_ready(session, job_id: str, polling_interval: float, verbose: bool = True):
+    def check_id_mapping_results_ready(
+        session,
+        job_id: str,
+        polling_interval: float,
+        verbose: bool = True,
+        timeout: Union[float, None] = None,
+    ):
+        """Poll a job until it is ready. ``timeout`` (seconds; default ``JOB_READY_TIMEOUT``) bounds the
+        wait against a wedged job -- _fetch_mapping_results passes what is left of its overall budget."""
+        if timeout is None:
+            timeout = GeneIDTranslator.JOB_READY_TIMEOUT
         interval = min(GeneIDTranslator.INITIAL_POLLING_INTERVAL, polling_interval)
         start = time.monotonic()  # wall-clock; bounds the loop against a wedged (never-ready) job
         while True:
@@ -2848,8 +2947,8 @@ class GeneIDTranslator:
             if 'jobStatus' in j:
                 if j['jobStatus'] in {'RUNNING', 'NEW'}:
                     elapsed = time.monotonic() - start
-                    if elapsed >= GeneIDTranslator.JOB_READY_TIMEOUT:
-                        # The job is still RUNNING after JOB_READY_TIMEOUT of wall-clock time -- treat
+                    if elapsed >= timeout:
+                        # The job is still RUNNING after the allotted wall-clock time -- treat
                         # it as wedged and give up instead of polling forever. get_mapping_results
                         # catches this and degrades to a partial mapping (retried next run).
                         raise IDMappingTimeoutError(
