@@ -163,7 +163,8 @@ jobs:
                 run: |
                     for ($attempt = 1; $attempt -le 3; $attempt++) {
                         choco install openssl -y --no-progress --execution-timeout=300
-                        if ($LASTEXITCODE -eq 0) { exit 0 }
+                        # 1641/3010 = installed, reboot required/initiated: still a success for us.
+                        if ($LASTEXITCODE -in 0,1641,3010) { exit 0 }
                         Write-Output "::warning::choco install openssl failed (attempt $attempt/3) - retrying in 15s"
                         Start-Sleep -Seconds 15
                     }
@@ -214,7 +215,7 @@ jobs:
                          elif [ "$RUNNER_OS" == "macOS" ]; then
                               dl https://github.com/pachterlab/kallisto/releases/download/v0.51.1/kallisto_mac_m1-v0.51.1.tar.gz
                          elif [ "$RUNNER_OS" == "Windows" ]; then
-                              choco install wget -y
+                              choco install wget -y --no-progress --execution-timeout=300
                               dl https://github.com/pachterlab/kallisto/releases/download/v0.51.1/kallisto_windows-v0.51.1.tar.gz
                          else
                               echo "$RUNNER_OS not supported"
@@ -244,7 +245,7 @@ jobs:
                     if [ "$RUNNER_OS" == "Windows" ]; then
                          # Download only on a cache miss; the extracted dir is restored otherwise.
                          if [ ! -d "${GITHUB_WORKSPACE}/bowtie2-2.5.1-mingw-x86_64" ]; then
-                              choco install wget -y
+                              choco install wget -y --no-progress --execution-timeout=300
                               dl https://github.com/BenLangmead/bowtie2/releases/download/v2.5.1/bowtie2-2.5.1-mingw-x86_64.zip
                               7z x bowtie2-2.5.1-mingw-x86_64.zip
                          fi
@@ -271,18 +272,18 @@ jobs:
                     enable-cache: true
                     cache-dependency-glob: |
                         requirements*.txt
-                        pyproject.toml
+                        setup.py
             -   name: Install dependencies
                 # UV_SYSTEM_PYTHON=1 (job env) makes these install into the setup-python interpreter.
-                # --only-binary isal: isal (rnalysis[all] -> cutadapt -> xopen -> isal) is a C extension
-                # that does not build from source on the Windows runners. isal 1.9.0 published its sdist
-                # ~21h before its Windows wheels, and in that window every Windows job failed with
-                # "Failed to build isal==1.9.0 ... [WinError 2]" (run 41458934521). With this flag, uv
-                # treats wheel-less versions as unavailable and resolves to the newest isal that has a
-                # wheel for the platform. Harmless on Linux/macOS, where wheels are published promptly.
+                # --only-binary isal,zlib-ng: both come in via rnalysis[all] -> cutadapt -> xopen and are
+                # C extensions that do not build from source on the Windows runners. isal 1.9.0 published
+                # its sdist ~21h before its Windows wheels, and in that window every Windows job failed
+                # with "Failed to build isal==1.9.0 ... [WinError 2]" (run 41458934521); zlib-ng has the
+                # same exposure. With this flag, uv treats wheel-less versions as unavailable and resolves
+                # to the newest version that has a wheel for the platform. Harmless on Linux/macOS.
                 run: |
-                    uv pip install --upgrade --only-binary isal -r requirements_dev.txt
-                    uv pip install --only-binary isal .[all]
+                    uv pip install --upgrade --only-binary isal,zlib-ng -r requirements_dev.txt
+                    uv pip install --only-binary isal,zlib-ng .[all]
             -   name: Prepare R library cache dir
                 # R only puts an R_LIBS entry on .libPaths() (and installs there) if the dir exists.
                 run: python -c "import os, pathlib; pathlib.Path(os.environ['R_LIBS']).mkdir(parents=True, exist_ok=True)"
