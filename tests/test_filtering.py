@@ -344,14 +344,62 @@ def test_countfilter_normalize_to_tpm_missing_gene_in_gtf(monkeypatch, basic_cou
     subset_lengths = {k: v for k, v in base_lengths.items() if k != missing_gene}
     monkeypatch.setattr(genome_annotation, 'get_genomic_feature_lengths', lambda *a, **kw: subset_lengths)
 
-    norm_df, factors = basic_countfilter.normalize_to_tpm(
-        'tests/test_files/test_gtf_wormbase.gtf', inplace=False, return_scaling_factors=True
-    )
+    with pytest.warns(UserWarning, match=rf'1 of {basic_countfilter.shape[0]} genes.*{missing_gene}'):
+        norm_df, factors = basic_countfilter.normalize_to_tpm(
+            'tests/test_files/test_gtf_wormbase.gtf', inplace=False, return_scaling_factors=True
+        )
     assert norm_df.shape == basic_countfilter.shape
     assert all(val is None for val in norm_df.df.row(0)[1:])
     assert np.allclose(norm_df.df.drop(cs.first()).sum().row(0), 1e6)
     reapplied = basic_countfilter._norm_scaling_factors(factors)
     assert norm_df.df.equals(reapplied)
+
+
+def test_countfilter_normalize_to_rpkm_missing_gene_in_gtf(monkeypatch, basic_countfilter):
+    with open('tests/test_files/feature_lengths.json') as f:
+        base_lengths = json.load(f)
+    missing_gene = basic_countfilter.df[basic_countfilter.df.columns[0]][0]
+    subset_lengths = {k: v for k, v in base_lengths.items() if k != missing_gene}
+    monkeypatch.setattr(genome_annotation, 'get_genomic_feature_lengths', lambda *a, **kw: subset_lengths)
+    truth = io.load_table(r'tests/test_files/test_norm_to_rpkm.csv')
+
+    with pytest.warns(UserWarning, match=rf'1 of {basic_countfilter.shape[0]} genes.*{missing_gene}'):
+        norm_df = basic_countfilter.normalize_to_rpkm('tests/test_files/test_gtf_wormbase.gtf', inplace=False)
+    assert norm_df.shape == basic_countfilter.shape
+    assert all(val is None for val in norm_df.df.row(0)[1:])
+    # RPKM of the other genes does not depend on the missing gene's length
+    assert np.isclose(truth.drop(cs.first())[1:], norm_df.df.drop(cs.first())[1:]).all()
+
+
+@pytest.mark.parametrize('method_name', ['normalize_to_tpm', 'normalize_to_rpkm'])
+def test_countfilter_normalize_by_length_no_genes_in_gtf(monkeypatch, basic_countfilter, method_name):
+    unrelated_lengths = {'UNRELATED_GENE_1': 1500, 'UNRELATED_GENE_2': 3200}
+    monkeypatch.setattr(genome_annotation, 'get_genomic_feature_lengths', lambda *a, **kw: unrelated_lengths)
+    before = basic_countfilter.df.clone()
+    with pytest.raises(ValueError, match='None of the .* genes'):
+        getattr(basic_countfilter, method_name)('tests/test_files/test_gtf_wormbase.gtf')
+    assert basic_countfilter.df.equals(before)
+
+
+@pytest.mark.parametrize('method_name', ['normalize_to_tpm', 'normalize_to_rpkm'])
+def test_countfilter_normalize_by_length_empty_table(monkeypatch, basic_countfilter, method_name):
+    with open('tests/test_files/feature_lengths.json') as f:
+        base_lengths = json.load(f)
+    monkeypatch.setattr(genome_annotation, 'get_genomic_feature_lengths', lambda *a, **kw: base_lengths)
+    empty = basic_countfilter.__copy__()
+    empty.df = empty.df.clear()
+    res = getattr(empty, method_name)('tests/test_files/test_gtf_wormbase.gtf', inplace=False)
+    assert res.shape[0] == 0
+
+
+@pytest.mark.parametrize('method_name', ['normalize_to_tpm', 'normalize_to_rpkm'])
+def test_countfilter_normalize_by_length_all_genes_in_gtf_no_warning(monkeypatch, basic_countfilter, method_name):
+    with open('tests/test_files/feature_lengths.json') as f:
+        base_lengths = json.load(f)
+    monkeypatch.setattr(genome_annotation, 'get_genomic_feature_lengths', lambda *a, **kw: base_lengths)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', UserWarning)
+        getattr(basic_countfilter, method_name)('tests/test_files/test_gtf_wormbase.gtf', inplace=False)
 
 
 def test_countfilter_normalize_rle(basic_countfilter):

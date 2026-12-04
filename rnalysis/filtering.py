@@ -4515,6 +4515,36 @@ class CountFilter(Filter):
         )
         return gene_lengths_kbp
 
+    def _join_gene_lengths(self, df: pl.DataFrame, gene_lengths_kbp: pl.DataFrame) -> pl.DataFrame:
+        """
+        Left-join gene lengths (in a column named '_gene_length_kbp') onto 'df' by gene ID,
+        preserving the row order of 'df'. Raises an error if none of the genes appear in the annotation,
+        and warns (listing examples) if only some of them are missing -
+        those genes will get empty normalized values.
+        """
+        length_col = '_gene_length_kbp'
+        joined = df.join(
+            gene_lengths_kbp.rename({'length': length_col}),
+            left_on=df.columns[0],
+            right_on='gene',
+            how='left',
+            maintain_order='left',
+        )
+        missing = joined.filter(pl.col(length_col).is_null()).select(pl.first()).to_series().to_list()
+        if joined.shape[0] > 0 and len(missing) == joined.shape[0]:
+            raise ValueError(
+                f'None of the {joined.shape[0]} genes in the count matrix were found in the annotation file. '
+                f'Please make sure the gene IDs in the count matrix (e.g. {missing[0]!r}) '
+                f'match the gene/transcript IDs in the GTF/GFF3 file, and that "feature_type" is set correctly.'
+            )
+        if len(missing) > 0:
+            examples = ', '.join(str(gene) for gene in missing[:5]) + (', ...' if len(missing) > 5 else '')
+            warnings.warn(
+                f'{len(missing)} of {joined.shape[0]} genes in the count matrix were not found in the annotation file '
+                f'({examples}). Their lengths are unknown, so their normalized values will be empty (null).'
+            )
+        return joined
+
     @readable_name('Normalize to reads-per-kilobase-million (RPKM)')
     def normalize_to_rpkm(
         self,
@@ -4530,7 +4560,8 @@ class CountFilter(Filter):
 
 
        :param gtf_file: Path to a GTF/GFF3 annotation file. This file will be used to determine the length of each \
-        gene/transcript. The gene/transcript names in this annotation file should match the ones in count matrix.
+        gene/transcript. The gene/transcript names in this annotation file should match the ones in count matrix. \
+        Genes that are missing from the annotation file will get empty normalized values (and a warning will be shown).
         :type gtf_file: str or Path
         :param feature_type: the type of features in your count matrix. if feature_type is 'transcript', \
         lengths will be calculated per-transcript, and the 'method' parameter is ignored. \
@@ -4556,17 +4587,15 @@ class CountFilter(Filter):
         numeric_cols = self._numeric_columns
 
         lib_coefs = self.df.drop(cs.first()).sum() * (10**-6)
-        scaling_factors = self.df.select(pl.first()).with_columns(pl.concat([lib_coefs] * len(self)))
+        scaling_factors = self.df.select(
+            pl.first(), *(pl.lit(lib_coefs[this_col].item()).alias(this_col) for this_col in lib_coefs.columns)
+        )
 
         gene_lengths_kbp = self._gene_len_kbp(gtf_file, feature_type, method)
-        scaling_factors = scaling_factors.join(
-            gene_lengths_kbp, left_on=self.df.columns[0], right_on='gene', how='left'
+        scaling_factors = self._join_gene_lengths(scaling_factors, gene_lengths_kbp)
+        scaling_factors = scaling_factors.select(
+            pl.first(), *(pl.col(this_col).mul(pl.col('_gene_length_kbp')) for this_col in numeric_cols)
         )
-        for this_col in numeric_cols:
-            scaling_factors = scaling_factors.with_columns(
-                scaling_factors.select(pl.col(this_col).mul(pl.col('length')).alias(this_col))
-            )
-        scaling_factors = scaling_factors.drop('length')
 
         new_df = self._norm_scaling_factors(scaling_factors)
         if return_scaling_factors:
@@ -4591,7 +4620,8 @@ class CountFilter(Filter):
         the "per million" normalization factors are calculated **after** normalizing to gene lengths, not before.
 
        :param gtf_file: Path to a GTF/GFF3 annotation file. This file will be used to determine the length of each \
-        gene/transcript. The gene/transcript names in this annotation file should match the ones in count matrix.
+        gene/transcript. The gene/transcript names in this annotation file should match the ones in count matrix. \
+        Genes that are missing from the annotation file will get empty normalized values (and a warning will be shown).
         :type gtf_file: str or Path
         :param feature_type: the type of features in your count matrix. if feature_type is 'transcript', \
         lengths will be calculated per-transcript, and the 'method' parameter is ignored. \
@@ -4617,14 +4647,8 @@ class CountFilter(Filter):
         gene_lengths_kbp = self._gene_len_kbp(gtf_file, feature_type, method)
         numeric_cols = self._numeric_columns
 
-        tmp_df = self.df.join(
-            gene_lengths_kbp,
-            left_on=self.df.columns[0],
-            right_on='gene',
-            how='left',
-            maintain_order='left',
-        )
-        length_col = tmp_df.columns[-1]
+        tmp_df = self._join_gene_lengths(self.df, gene_lengths_kbp)
+        length_col = '_gene_length_kbp'
         for this_col in numeric_cols:
             tmp_df = tmp_df.with_columns(tmp_df.select(pl.col(this_col).truediv(pl.col(length_col)).alias(this_col)))
 
