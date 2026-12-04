@@ -382,6 +382,17 @@ def test_countfilter_normalize_by_length_no_genes_in_gtf(monkeypatch, basic_coun
 
 
 @pytest.mark.parametrize('method_name', ['normalize_to_tpm', 'normalize_to_rpkm'])
+def test_countfilter_normalize_by_length_empty_table(monkeypatch, basic_countfilter, method_name):
+    with open('tests/test_files/feature_lengths.json') as f:
+        base_lengths = json.load(f)
+    monkeypatch.setattr(genome_annotation, 'get_genomic_feature_lengths', lambda *a, **kw: base_lengths)
+    empty = basic_countfilter.__copy__()
+    empty.df = empty.df.clear()
+    res = getattr(empty, method_name)('tests/test_files/test_gtf_wormbase.gtf', inplace=False)
+    assert res.shape[0] == 0
+
+
+@pytest.mark.parametrize('method_name', ['normalize_to_tpm', 'normalize_to_rpkm'])
 def test_countfilter_normalize_by_length_all_genes_in_gtf_no_warning(monkeypatch, basic_countfilter, method_name):
     with open('tests/test_files/feature_lengths.json') as f:
         base_lengths = json.load(f)
