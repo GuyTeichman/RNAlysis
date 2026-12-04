@@ -1609,12 +1609,30 @@ class EnsemblRestClient:
 
             return await asyncio.gather(*tasks)
 
+    # Retry policy for transient failures (HTTP 5xx, HTTP 429, dropped connections, timeouts).
+    # Ensembl's REST servers occasionally answer a cold query with a 500 and recover ~10s later, so
+    # the backoff must outlast that: waits grow 1, 2, 4, 8s (+0-2s jitter each), then cap at 15s,
+    # for ~45-53s of total backoff over 7 attempts. Each request retries independently, and the
+    # semaphore/rate limiter are released while it waits, so many concurrent requests against a dead
+    # server still give up after about a minute rather than N minutes. RETRY_MAX_DELAY is a hard cap
+    # on the whole retry loop (including slow attempts, e.g. timeouts) so the GUI can't hang for long.
+    # Other 4xx errors mean the request itself is wrong, so they are not retried at all.
+    RETRY_MAX_ATTEMPTS = 7
+    RETRY_INITIAL_WAIT = 1
+    RETRY_MAX_WAIT = 15
+    RETRY_JITTER = 2
+    RETRY_MAX_DELAY = 120
+
+    @staticmethod
+    def _is_transient_error(exc: BaseException) -> bool:
+        if isinstance(exc, aiohttp.ClientResponseError):
+            return exc.status == 429 or exc.status >= 500
+        return isinstance(exc, (aiohttp.ClientConnectionError, asyncio.TimeoutError))
+
     @tenacity.retry(
-        stop=tenacity.stop_after_attempt(5),
-        wait=tenacity.wait_random_exponential(multiplier=1, max=10),
-        retry=tenacity.retry_if_exception_type(
-            (aiohttp.ClientConnectorError, aiohttp.ClientResponseError, asyncio.TimeoutError)
-        ),
+        stop=tenacity.stop_after_attempt(RETRY_MAX_ATTEMPTS) | tenacity.stop_after_delay(RETRY_MAX_DELAY),
+        wait=tenacity.wait_exponential_jitter(initial=RETRY_INITIAL_WAIT, max=RETRY_MAX_WAIT, jitter=RETRY_JITTER),
+        retry=tenacity.retry_if_exception(_is_transient_error),
     )
     async def perform_api_action(self, req_type: Literal['get', 'post'], endpoint: str, hdrs=None, params=None):
         if self.semaphore is None:
