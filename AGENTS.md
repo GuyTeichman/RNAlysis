@@ -74,7 +74,8 @@ Hard invariants. Do not violate them without explicit sign-off from a maintainer
    is a bug — flag it loudly.
 5. **Results must reproduce across versions.** A given analysis with given parameters must
    produce the same output. If a change alters numerical output, it must be intentional,
-   justified, and called out in `HISTORY.rst`.
+   justified, and called out in `HISTORY.rst`. For floats, "same" means within `1e-12` relative
+   (Polars 2's streaming engine drifts a few ULPs run to run) — see `.claude/design-philosophy.md`.
 6. **Every new function needs reasonable defaults.** Assume a non-programmer, non-bioinformatician
    user; defaults should produce a sensible, correct analysis out of the box.
 7. **Cross-platform or it doesn't ship.** Must work on Windows, macOS, and Linux, both

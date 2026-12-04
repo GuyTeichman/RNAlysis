@@ -14,7 +14,7 @@
 line-length = 120
 
 # Oldest supported interpreter (see CONTRIBUTING.rst / setup.py).
-target-version = "py310"
+target-version = "py311"
 
 [format]
 # The codebase overwhelmingly uses single-quoted string literals.

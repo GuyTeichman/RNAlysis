@@ -63,6 +63,8 @@ graph of the whole analysis path, for reproducibility).
 - Caveat: Polars usage is *functional but dated* — the migration was Guy's first Polars project
   years ago; both his skill and Polars itself have advanced since. Notably **lazy evaluation is
   barely used** and could improve performance/UX. Modernizing is welcome (see roadmap).
+  RNAlysis is on **Polars 2.2.x**; follow the "Polars idioms (lazy-first, Polars 2.x)" section and
+  the float-reproducibility definition in [design-philosophy.md](design-philosophy.md).
 
 ---
 

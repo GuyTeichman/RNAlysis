@@ -3,27 +3,38 @@
 Converting eager operations to fused lazy query plans must not change results (hard invariant #5). CSV
 reference files can't prove that -- serializing to text loses float precision, which is why the older
 tests fall back to ``np.allclose``. This harness instead compares the production (lazy) path against an
-independent *in-memory* eager oracle and asserts they are byte-for-byte identical, so any float or dtype
-drift introduced by a lazy rewrite is caught immediately.
+independent *in-memory* eager oracle and asserts they are the same table, so any dtype, ordering or
+float drift introduced by a lazy rewrite is caught immediately.
+
+Since Polars 2, ``LazyFrame.collect()`` runs on the streaming engine by default. Streaming performs true
+IEEE division (the in-memory engine multiplies by the reciprocal) and its parallel float reductions are not
+bit-reproducible run to run, so lazy results may differ from the in-memory oracle in the last few ULPs
+(measured: <= ~6e-16 relative). Floats are therefore compared to a relative tolerance of ``FLOAT_REL_TOL``;
+everything else -- schema, shape, row order, nulls and every non-float value -- must still match exactly.
 """
 
 import numpy as np
 import polars as pl
 import polars.selectors as cs
+from polars.testing import assert_frame_equal
 
 from rnalysis.filtering import CountFilter, Filter
 
+FLOAT_REL_TOL = 1e-12  # ~4 orders of magnitude above the measured streaming-engine drift, far below biology
+
 
 def assert_bit_identical(result: pl.DataFrame, reference: pl.DataFrame):
-    """Assert two frames are the same table down to schema and null placement.
+    """Assert two frames are the same table down to schema, row order and null placement.
 
     Stricter than a value-only / ``np.allclose`` check: identical column names, order and dtypes
-    (schema), identical shape, and identical values including nulls. This is the equivalence contract a
+    (schema), identical shape and row order, identical nulls, and exactly identical non-float values.
+    Float values may differ only by ``FLOAT_REL_TOL`` relative (see the module docstring for why) --
+    no absolute tolerance, so a value can't drift to or from zero. This is the equivalence contract a
     lazy rewrite must satisfy to preserve reproducibility.
     """
     assert result.schema == reference.schema, f'schema differs:\n{result.schema}\n!=\n{reference.schema}'
     assert result.shape == reference.shape, f'shape differs: {result.shape} != {reference.shape}'
-    assert result.equals(reference), 'values differ between the lazy result and the eager oracle'
+    assert_frame_equal(result, reference, check_exact=False, rel_tol=FLOAT_REL_TOL, abs_tol=0)
 
 
 def _eager_fold_change(count_filter: CountFilter, numerator, denominator) -> pl.DataFrame:
@@ -95,7 +106,7 @@ def _eager_norm_apply(cf: CountFilter, scaling_factors: pl.DataFrame) -> pl.Data
     """Old N-pass ``_norm_scaling_factors`` (single-row scaling-factors case): divides each numeric
     column by its scalar factor via one eager ``self.df.select`` per column -- the pre-fusion logic."""
     numeric = cf._numeric_columns
-    out = pl.DataFrame().lazy()
+    out = pl.DataFrame(height=cf.df.height).lazy()
     for column in cf.df.columns:
         if column in numeric:
             out = out.with_columns(cf.df.select(pl.col(column).truediv(scaling_factors[column])))
@@ -176,7 +187,7 @@ def _per_gene_scaling_factors(cf: CountFilter) -> pl.DataFrame:
 def _eager_norm_per_gene(cf: CountFilter, scaling_factors: pl.DataFrame) -> pl.DataFrame:
     """Old per-gene ``_norm_scaling_factors`` (one left-join per numeric column) -- the pre-fusion logic."""
     numeric = cf._numeric_columns
-    out = pl.DataFrame().lazy()
+    out = pl.DataFrame(height=cf.df.height).lazy()
     for column in cf.df.columns:
         if column in numeric:
             merged = cf.df.select(cs.first() | cs.by_name(column)).join(
@@ -233,3 +244,20 @@ def test_avg_subsamples_median_correct():
         med = [float(np.median(row)) for row in cf.df.select(group).to_numpy()]
         expected = expected.with_columns(pl.Series(name, med))
     assert_bit_identical(result, expected)
+
+
+def test_harness_tolerates_only_last_ulp_float_drift():
+    ref = pl.DataFrame({'gene': ['a', 'b'], 'n': [1, 2], 'x': [1.0, 0.0]})
+    assert_bit_identical(ref.with_columns(pl.col('x') * (1 + 4e-16)), ref)  # streaming-engine-sized drift: OK
+    for drifted in (
+        ref.with_columns(pl.col('x') * (1 + 1e-9)),  # real numeric drift
+        ref.with_columns(pl.col('x') + 1e-300),  # a zero drifting away from zero
+        ref.with_columns(pl.col('n') + 1),  # any integer change
+        ref.reverse(),  # row order
+        ref.with_columns(pl.col('x').cast(pl.Float32)),  # dtype
+    ):
+        try:
+            assert_bit_identical(drifted, ref)
+        except AssertionError:
+            continue
+        raise AssertionError(f'harness accepted a real difference:\n{drifted}')

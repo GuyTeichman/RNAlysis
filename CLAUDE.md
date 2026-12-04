@@ -120,7 +120,8 @@ Class hierarchy (public API): `Filter` → `CountFilter`, `DESeqFilter`, `FoldCh
    is a bug — flag it loudly.
 5. **Results must not change arbitrarily between versions.** A given analysis with given
    parameters should reproduce. If a change alters numerical output, it must be intentional,
-   justified, and called out in `HISTORY.rst`.
+   justified, and called out in `HISTORY.rst`. For floats, "same" means within `1e-12` relative
+   (Polars 2's streaming engine drifts a few ULPs run to run) — see `.claude/design-philosophy.md`.
 6. **Every new function needs reasonable defaults.** Assume the user is a non-programmer,
    non-bioinformatician. Defaults should produce a sensible, correct analysis out of the box.
 7. **Cross-platform or it doesn't ship.** Must work on Windows, macOS, and Linux (clusters),
@@ -139,7 +140,7 @@ Class hierarchy (public API): `Filter` → `CountFilter`, `DESeqFilter`, `FoldCh
 
 ## Commands
 
-Environment: Windows, PowerShell primary (a Bash tool is also available). Python 3.10–3.15.
+Environment: Windows, PowerShell primary (a Bash tool is also available). Python 3.11–3.14.
 
 ```bash
 # Install for development
