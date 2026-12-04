@@ -4112,6 +4112,278 @@ def test_panther_get_paralogs_degrades_gracefully_on_empty_response(monkeypatch)
     assert fake_session.post.call_count == 2 * mapper.EMPTY_RESPONSE_RETRIES
 
 
+def _ensembl_http_error(status: int, headers=None):
+    request_info = MagicMock()
+    request_info.real_url = 'https://rest.ensembl.org/homology/id/Caenorhabditis_elegans/WBGene00004804'
+    return io.aiohttp.ClientResponseError(
+        request_info=request_info, history=(), status=status, message=f'HTTP {status}', headers=headers or {}
+    )
+
+
+class _FakeEnsemblResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    async def json(self):
+        return self.payload
+
+
+class _FakeEnsemblRequest:
+    """Async context manager standing in for ``aiohttp.ClientSession.get(...)``."""
+
+    def __init__(self, outcome):
+        self.outcome = outcome
+
+    async def __aenter__(self):
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return _FakeEnsemblResponse(self.outcome)
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+
+class _FakeEnsemblSession:
+    """Replays a scripted sequence of outcomes (an exception to raise, or a JSON payload to return).
+
+    Once the script runs out, the last outcome repeats (so ``[error]`` means "always fail").
+    """
+
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def get(self, url, headers=None, **kwargs):
+        outcome = self.outcomes[min(self.calls, len(self.outcomes) - 1)]
+        self.calls += 1
+        return _FakeEnsemblRequest(outcome)
+
+    post = get
+
+
+@pytest.fixture
+def ensembl_retry_sleeps(monkeypatch):
+    """Record (instead of actually sleeping) every wait EnsemblRestClient makes between retries."""
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(io.EnsemblRestClient.perform_api_action.retry, 'sleep', fake_sleep)
+    # the Retry-After pause for HTTP 429 calls asyncio.sleep directly
+    monkeypatch.setattr(io.asyncio, 'sleep', fake_sleep)
+    return sleeps
+
+
+def _ensembl_client_with(outcomes):
+    client = io.EnsemblRestClient()
+    client.session = _FakeEnsemblSession(outcomes)
+    return client
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('status', [500, 502, 503, 504])
+def test_ensembl_client_recovers_from_transient_5xx(ensembl_retry_sleeps, status):
+    # CI run 34836949911: Ensembl answered a cold homology query with a transient HTTP 500, and the
+    # whole retry budget (5 attempts, ~3s of backoff) ran out before the server recovered. A run of
+    # 5xx responses followed by success must now be absorbed by the retry policy.
+    payload = {'data': [{'id': 'WBGene00004804', 'homologies': []}]}
+    client = _ensembl_client_with([_ensembl_http_error(status)] * 5 + [payload])
+
+    result = io.asyncio.run(client.perform_api_action('get', 'homology/id/x'))
+
+    assert result == payload
+    assert client.session.calls == 6
+    assert len(ensembl_retry_sleeps) == 5
+
+
+@pytest.mark.unit
+def test_ensembl_client_5xx_backoff_budget(ensembl_retry_sleeps):
+    # A server that keeps failing gets roughly 30-60s of growing, jittered backoff in total (long
+    # enough to outlast a hiccup, short enough not to hang a GUI operation), then gives up with the
+    # same tenacity.RetryError as before, so callers' existing error handling still applies.
+    client = _ensembl_client_with([_ensembl_http_error(500)])
+
+    with pytest.raises(io.tenacity.RetryError):
+        io.asyncio.run(client.perform_api_action('get', 'homology/id/x'))
+
+    assert client.session.calls == io.EnsemblRestClient.RETRY_MAX_ATTEMPTS
+    assert len(ensembl_retry_sleeps) == io.EnsemblRestClient.RETRY_MAX_ATTEMPTS - 1
+    assert 30 <= sum(ensembl_retry_sleeps) <= 60
+    # exponential growth, capped per wait (cap + jitter)
+    assert ensembl_retry_sleeps[0] < ensembl_retry_sleeps[-1]
+    assert max(ensembl_retry_sleeps) <= io.EnsemblRestClient.RETRY_MAX_BACKOFF + io.EnsemblRestClient.RETRY_JITTER
+
+
+@pytest.mark.unit
+def test_ensembl_client_backoff_is_jittered(ensembl_retry_sleeps):
+    # concurrent requests that fail together must not all retry in lockstep -- including the later,
+    # capped waits (a cap applied after the jitter would clamp them all to the same value)
+    for _ in range(2):
+        client = _ensembl_client_with([_ensembl_http_error(503)])
+        with pytest.raises(io.tenacity.RetryError):
+            io.asyncio.run(client.perform_api_action('get', 'homology/id/x'))
+    n_waits = io.EnsemblRestClient.RETRY_MAX_ATTEMPTS - 1
+    first_run, second_run = ensembl_retry_sleeps[:n_waits], ensembl_retry_sleeps[n_waits:]
+    assert first_run[-1] != second_run[-1]
+    assert first_run[-2] != second_run[-2]
+
+
+class _FakeMonotonicClock:
+    """Stands in for the ``time`` module tenacity uses to measure how long it has been retrying."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+
+@pytest.mark.unit
+def test_ensembl_client_queued_request_still_gets_all_retries(ensembl_retry_sleeps, monkeypatch):
+    # run() starts every queued request at once (asyncio.gather), so a request for gene #5000 can sit
+    # behind the semaphore/rate limiter for many minutes before its first attempt. That queueing time
+    # must not eat into its retry budget: a single transient 500 on a late request must still be
+    # retried, not abort the whole mapping.
+    clock = _FakeMonotonicClock()
+    monkeypatch.setattr(io.tenacity, 'time', clock)
+    payload = {'data': []}
+
+    class LateStartSession(_FakeEnsemblSession):
+        def get(self, url, headers=None, **kwargs):
+            if self.calls == 0:
+                clock.now += 1000  # waited ~17 minutes in the queue before the first attempt ran
+            return super().get(url, headers, **kwargs)
+
+    client = io.EnsemblRestClient()
+    client.session = LateStartSession([_ensembl_http_error(500), _ensembl_http_error(500), payload])
+
+    assert io.asyncio.run(client.perform_api_action('get', 'homology/id/x')) == payload
+    assert client.session.calls == 3
+
+
+class _FakeClientSessionFactory:
+    """Replaces aiohttp.ClientSession to capture the arguments EnsemblRestClient._run() opens it with."""
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.kwargs = None
+
+    def __call__(self, *args, **kwargs):
+        self.kwargs = kwargs
+        factory = self
+
+        class _Ctx:
+            async def __aenter__(self):
+                return _FakeEnsemblSession([factory.payload])
+
+            async def __aexit__(self, *exc_info):
+                return False
+
+        return _Ctx()
+
+
+@pytest.mark.unit
+def test_ensembl_client_bounds_each_attempt_with_a_timeout(monkeypatch):
+    # tenacity can't interrupt an attempt that is already running, so each attempt needs its own
+    # timeout -- otherwise aiohttp's default (5 minutes) lets a single stalled request hang the GUI.
+    factory = _FakeClientSessionFactory({'data': []})
+    monkeypatch.setattr(io.aiohttp, 'ClientSession', factory)
+
+    client = io.EnsemblRestClient()
+    client.queue_action('get', 'info/species')
+    assert client.run() == [{'data': []}]
+
+    timeout = factory.kwargs['timeout']
+    assert timeout.total == io.EnsemblRestClient.ATTEMPT_TIMEOUT
+    assert io.EnsemblRestClient.ATTEMPT_TIMEOUT <= 60
+
+
+@pytest.mark.unit
+def test_ensembl_client_gives_bulk_post_requests_a_longer_timeout(ensembl_retry_sleeps):
+    # A 1000-ID 'lookup/id' POST (the chunk size _ensembl_lookup_post_request uses) was measured
+    # taking 28-70s against the live server, so the 60s per-attempt GET timeout would cut off
+    # requests that would have succeeded. POSTs get their own, longer per-attempt timeout.
+    class RecordingSession(_FakeEnsemblSession):
+        def __init__(self, outcomes):
+            super().__init__(outcomes)
+            self.kwargs = []
+
+        def get(self, url, headers=None, **kwargs):
+            self.kwargs.append(kwargs)
+            return super().get(url, headers, **kwargs)
+
+        post = get
+
+    client = io.EnsemblRestClient()
+    client.session = RecordingSession([{}])
+    io.asyncio.run(client.perform_api_action('post', 'lookup/id', params={'ids': ['a']}))
+    io.asyncio.run(client.perform_api_action('get', 'info/species'))
+
+    post_kwargs, get_kwargs = client.session.kwargs
+    assert post_kwargs['timeout'].total == io.EnsemblRestClient.POST_ATTEMPT_TIMEOUT
+    assert io.EnsemblRestClient.POST_ATTEMPT_TIMEOUT >= 2 * 70
+    assert 'timeout' not in get_kwargs  # GETs use the session-wide ATTEMPT_TIMEOUT
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('status', [400, 403, 404])
+def test_ensembl_client_does_not_retry_client_errors(ensembl_retry_sleeps, status):
+    # a 4xx (other than 429) means the request itself is wrong -- retrying can't help, so fail fast
+    # with the original error instead of burning the (now much longer) 5xx backoff budget.
+    client = _ensembl_client_with([_ensembl_http_error(status), {'data': []}])
+
+    with pytest.raises(io.aiohttp.ClientResponseError) as excinfo:
+        io.asyncio.run(client.perform_api_action('get', 'homology/id/x'))
+
+    assert excinfo.value.status == status
+    assert client.session.calls == 1
+    assert ensembl_retry_sleeps == []
+
+
+@pytest.mark.unit
+def test_ensembl_client_retries_rate_limit_honouring_retry_after(ensembl_retry_sleeps):
+    # HTTP 429 is transient: honour Ensembl's Retry-After header, then retry
+    payload = {'data': []}
+    client = _ensembl_client_with([_ensembl_http_error(429, {'Retry-After': '2.5'}), payload])
+
+    assert io.asyncio.run(client.perform_api_action('get', 'homology/id/x')) == payload
+    assert client.session.calls == 2
+    assert 2.5 in ensembl_retry_sleeps
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('retry_after', ['3600', 'Wed, 21 Oct 2026 07:28:00 GMT', 'garbage'])
+def test_ensembl_client_caps_retry_after(ensembl_retry_sleeps, retry_after):
+    # the Retry-After pause holds a semaphore slot and isn't covered by the per-attempt timeout, so
+    # a huge value must be capped, and a non-numeric one (an HTTP date) must not crash the request
+    payload = {'data': []}
+    client = _ensembl_client_with([_ensembl_http_error(429, {'Retry-After': retry_after}), payload])
+
+    assert io.asyncio.run(client.perform_api_action('get', 'homology/id/x')) == payload
+    assert client.session.calls == 2
+    assert max(ensembl_retry_sleeps) <= io.EnsemblRestClient.RETRY_MAX_BACKOFF + io.EnsemblRestClient.RETRY_JITTER
+    assert io.EnsemblRestClient.RETRY_MAX_BACKOFF in ensembl_retry_sleeps
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    'make_exc',
+    [
+        lambda: io.asyncio.TimeoutError(),
+        lambda: io.aiohttp.ServerDisconnectedError(),
+        lambda: io.aiohttp.ClientConnectorError(MagicMock(), OSError('connection refused')),
+        lambda: io.aiohttp.ClientPayloadError('Response payload is not completed'),
+    ],
+)
+def test_ensembl_client_retries_connection_level_errors(ensembl_retry_sleeps, make_exc):
+    payload = {'data': []}
+    client = _ensembl_client_with([make_exc(), payload])
+
+    assert io.asyncio.run(client.perform_api_action('get', 'homology/id/x')) == payload
+    assert client.session.calls == 2
+
+
 class TestEnsemblOrthologMapper:
     # Define a fixture to create an instance of EnsemblOrthologMapper for testing
     @pytest.fixture

@@ -1602,19 +1602,60 @@ class EnsemblRestClient:
         # Explicitly use the OS native resolver to bypass the aiodns bug
         connector = aiohttp.TCPConnector(resolver=aiohttp.ThreadedResolver())
 
-        async with aiohttp.ClientSession(raise_for_status=True, connector=connector) as self.session:
+        # bound each attempt (aiohttp's default is 5 minutes): tenacity can't interrupt a running attempt
+        timeout = aiohttp.ClientTimeout(total=self.ATTEMPT_TIMEOUT)
+        async with aiohttp.ClientSession(raise_for_status=True, connector=connector, timeout=timeout) as self.session:
             while not self.queue.empty():
                 req_type, endpoint, hdrs, params = self.queue.get()
                 tasks.append(self.perform_api_action(req_type, endpoint, hdrs, params))
 
             return await asyncio.gather(*tasks)
 
+    # Retry policy for transient failures (HTTP 5xx, HTTP 429, dropped connections/bodies, timeouts).
+    # Ensembl's REST servers occasionally answer a cold query with a 500 and recover ~10s later, so
+    # the backoff must outlast that: waits of 1, 2, 4, 8, 13, 13s, each plus 0-2s of random jitter
+    # (jitter is added *after* the cap, so even the capped waits don't fall into lockstep), for
+    # ~41-53s of total backoff over 7 attempts. Other 4xx errors mean the request itself is wrong,
+    # so they are not retried at all.
+    # The budget is deliberately attempt-based, not wall-clock-based: run() starts every queued
+    # request at once, and a request may wait in the semaphore/rate-limiter queue for minutes before
+    # its first attempt, so a wall-clock stop would deny late requests their retries. Instead, each
+    # attempt is bounded by a timeout: ATTEMPT_TIMEOUT for GETs (set on the session in _run()), and
+    # the longer POST_ATTEMPT_TIMEOUT for bulk POSTs (a 1000-ID 'lookup/id' POST was measured taking
+    # 28-70s on the live server). So once its first attempt starts, a request fails within ~1 minute
+    # when Ensembl answers fast with 5xx; against a server that accepts and then stalls, a GET takes
+    # at most ~7 x 60s + ~53s of backoff (~8 min) and a POST ~7 x 180s + ~53s (~22 min; the old
+    # policy allowed 5 x aiohttp's default 300s). The semaphore/limiter are released while a request
+    # backs off, so concurrent requests overlap their backoff rather than adding it up.
+    # On HTTP 429, the Retry-After pause (capped at RETRY_MAX_BACKOFF) comes on top of the backoff,
+    # adding at most 13s per rate-limited attempt.
+    RETRY_MAX_ATTEMPTS = 7
+    RETRY_MAX_BACKOFF = 13
+    RETRY_JITTER = 2
+    ATTEMPT_TIMEOUT = 60
+    POST_ATTEMPT_TIMEOUT = 180
+
+    @staticmethod
+    def _is_transient_error(exc: BaseException) -> bool:
+        if isinstance(exc, aiohttp.ClientResponseError):
+            return exc.status == 429 or exc.status >= 500
+        return isinstance(exc, (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, asyncio.TimeoutError))
+
+    @classmethod
+    def _retry_after_seconds(cls, headers) -> float:
+        """Seconds to pause after an HTTP 429: the Retry-After header (default 1s), capped at RETRY_MAX_BACKOFF."""
+        try:
+            seconds = float((headers or {}).get('Retry-After', 1))
+        except (TypeError, ValueError):  # e.g. an HTTP-date Retry-After
+            return cls.RETRY_MAX_BACKOFF
+        if seconds != seconds:  # NaN
+            return cls.RETRY_MAX_BACKOFF
+        return min(max(seconds, 0.0), cls.RETRY_MAX_BACKOFF)
+
     @tenacity.retry(
-        stop=tenacity.stop_after_attempt(5),
-        wait=tenacity.wait_random_exponential(multiplier=1, max=10),
-        retry=tenacity.retry_if_exception_type(
-            (aiohttp.ClientConnectorError, aiohttp.ClientResponseError, asyncio.TimeoutError)
-        ),
+        stop=tenacity.stop_after_attempt(RETRY_MAX_ATTEMPTS),
+        wait=tenacity.wait_exponential(multiplier=1, max=RETRY_MAX_BACKOFF) + tenacity.wait_random(0, RETRY_JITTER),
+        retry=tenacity.retry_if_exception(_is_transient_error),
     )
     async def perform_api_action(self, req_type: Literal['get', 'post'], endpoint: str, hdrs=None, params=None):
         if self.semaphore is None:
@@ -1636,6 +1677,7 @@ class EnsemblRestClient:
                 kwargs = (
                     dict(json=params) if params else {}
                 )  # Note: changed data to json for application/json compatibility
+                kwargs['timeout'] = aiohttp.ClientTimeout(total=self.POST_ATTEMPT_TIMEOUT)
             else:
                 raise ValueError(f"Invalid request type '{req_type}'. ")
 
@@ -1645,9 +1687,10 @@ class EnsemblRestClient:
 
             except aiohttp.ClientResponseError as e:
                 if e.status == 429:
-                    # Look for Ensembl's Retry-After header
-                    retry_after = e.headers.get('Retry-After', 1)
-                    await asyncio.sleep(float(retry_after))
+                    # Honour Ensembl's Retry-After header, but this pause holds a semaphore slot and isn't
+                    # covered by the per-attempt timeout, so cap it at RETRY_MAX_BACKOFF. A non-numeric
+                    # value (e.g. an HTTP date) falls back to the cap instead of raising.
+                    await asyncio.sleep(self._retry_after_seconds(e.headers))
                 raise e
 
             except (aiohttp.ClientConnectorError, asyncio.TimeoutError) as e:
