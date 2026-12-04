@@ -1627,6 +1627,8 @@ class EnsemblRestClient:
     # at most ~7 x 60s + ~53s of backoff (~8 min) and a POST ~7 x 180s + ~53s (~22 min; the old
     # policy allowed 5 x aiohttp's default 300s). The semaphore/limiter are released while a request
     # backs off, so concurrent requests overlap their backoff rather than adding it up.
+    # On HTTP 429, the Retry-After pause (capped at RETRY_MAX_BACKOFF) comes on top of the backoff,
+    # adding at most 13s per rate-limited attempt.
     RETRY_MAX_ATTEMPTS = 7
     RETRY_MAX_BACKOFF = 13
     RETRY_JITTER = 2
@@ -1638,6 +1640,17 @@ class EnsemblRestClient:
         if isinstance(exc, aiohttp.ClientResponseError):
             return exc.status == 429 or exc.status >= 500
         return isinstance(exc, (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, asyncio.TimeoutError))
+
+    @classmethod
+    def _retry_after_seconds(cls, headers) -> float:
+        """Seconds to pause after an HTTP 429: the Retry-After header (default 1s), capped at RETRY_MAX_BACKOFF."""
+        try:
+            seconds = float((headers or {}).get('Retry-After', 1))
+        except (TypeError, ValueError):  # e.g. an HTTP-date Retry-After
+            return cls.RETRY_MAX_BACKOFF
+        if seconds != seconds:  # NaN
+            return cls.RETRY_MAX_BACKOFF
+        return min(max(seconds, 0.0), cls.RETRY_MAX_BACKOFF)
 
     @tenacity.retry(
         stop=tenacity.stop_after_attempt(RETRY_MAX_ATTEMPTS),
@@ -1674,9 +1687,10 @@ class EnsemblRestClient:
 
             except aiohttp.ClientResponseError as e:
                 if e.status == 429:
-                    # Look for Ensembl's Retry-After header
-                    retry_after = e.headers.get('Retry-After', 1)
-                    await asyncio.sleep(float(retry_after))
+                    # Honour Ensembl's Retry-After header, but this pause holds a semaphore slot and isn't
+                    # covered by the per-attempt timeout, so cap it at RETRY_MAX_BACKOFF. A non-numeric
+                    # value (e.g. an HTTP date) falls back to the cap instead of raising.
+                    await asyncio.sleep(self._retry_after_seconds(e.headers))
                 raise e
 
             except (aiohttp.ClientConnectorError, asyncio.TimeoutError) as e:

@@ -4035,6 +4035,20 @@ def test_ensembl_client_retries_rate_limit_honouring_retry_after(ensembl_retry_s
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('retry_after', ['3600', 'Wed, 21 Oct 2026 07:28:00 GMT', 'garbage'])
+def test_ensembl_client_caps_retry_after(ensembl_retry_sleeps, retry_after):
+    # the Retry-After pause holds a semaphore slot and isn't covered by the per-attempt timeout, so
+    # a huge value must be capped, and a non-numeric one (an HTTP date) must not crash the request
+    payload = {'data': []}
+    client = _ensembl_client_with([_ensembl_http_error(429, {'Retry-After': retry_after}), payload])
+
+    assert io.asyncio.run(client.perform_api_action('get', 'homology/id/x')) == payload
+    assert client.session.calls == 2
+    assert max(ensembl_retry_sleeps) <= io.EnsemblRestClient.RETRY_MAX_BACKOFF + io.EnsemblRestClient.RETRY_JITTER
+    assert io.EnsemblRestClient.RETRY_MAX_BACKOFF in ensembl_retry_sleeps
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     'make_exc',
     [
