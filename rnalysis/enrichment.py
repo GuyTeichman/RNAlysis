@@ -923,7 +923,9 @@ class FeatureSet(set):
         :type gene_id_type: str or 'auto' (default='auto')
         :type alpha: float between 0 and 1 (default=0.05)
         :param alpha: Indicates the FDR threshold for significance.
-        :param statistical_test: determines the statistical test to be used for enrichment analysis. \
+        :param statistical_test: 'fisher' uses a two-sided test for association. 'hypergeometric' and \
+        'randomization' use an upper tail for enrichment or a lower tail for depletion, according to the observed \
+        direction. All three compare the observed annotation overlap to chance overlap given the background. \
         Note that some propagation methods support only some of the available statistical tests.
         :type statistical_test: 'fisher', 'hypergeometric' or 'randomization' (default='fisher')
         :type biotype: str specifying a specific biotype, list/set of strings each specifying a biotype, or 'all'. \
@@ -1123,7 +1125,9 @@ class FeatureSet(set):
         :type gene_id_type: str or 'auto' (default='auto')
         :type alpha: float between 0 and 1 (default=0.05)
         :param alpha: Indicates the FDR threshold for significance.
-        :param statistical_test: determines the statistical test to be used for enrichment analysis. \
+        :param statistical_test: 'fisher' uses a two-sided test for association. 'hypergeometric' and \
+        'randomization' use an upper tail for enrichment or a lower tail for depletion, according to the observed \
+        direction. All three compare the observed annotation overlap to chance overlap given the background. \
         Note that some propagation methods support only some of the available statistical tests.
         :type statistical_test: 'fisher', 'hypergeometric' or 'randomization' (default='fisher')
         :type background_genes: set of feature indices, filtering.Filter object, or enrichment.FeatureSet object
@@ -1253,7 +1257,9 @@ class FeatureSet(set):
         (according to their order in the Attribute Reference Table). \
         If 'all', all of the attributes in the Attribute Reference Table will be used. \
         If None, a manual input prompt will be raised.
-        :param statistical_test: determines the statistical test to be used for enrichment analysis. \
+        :param statistical_test: 'fisher' uses a two-sided test for association. 'hypergeometric' and \
+        'randomization' use an upper tail for enrichment or a lower tail for depletion, according to the observed \
+        direction. All three compare the observed annotation overlap to chance overlap given the background. \
         Note that some propagation methods support only some of the available statistical tests.
         :type statistical_test: 'fisher', 'hypergeometric' or 'randomization' (default='fisher')
         :type alpha: float between 0 and 1 (default=0.05)
@@ -1653,7 +1659,9 @@ class RankedSet(FeatureSet):
         `Florian Wagner <https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0143196/>`_). \
         The GO terms and annotations are drawn via the GO Solr search engine GOlr, \
         using the search terms defined by the user. \
-        P-values are calculated using the generalized Minimum Hypergeometric Test. \
+        XL-mHG tests whether annotated genes tend to appear near the top of a randomly ordered list. \
+        RNAlysis tests the given and reversed rankings separately and reports the smaller one-sided p-value \
+        without doubling it. \
         P-values are corrected for multiple comparisons using the Benjamini–Hochberg step-up procedure \
         (original FDR method). In plots, for the clarity of display, complete depletion (linear enrichment = 0) \
         appears with the smallest value in the scale.
@@ -1841,7 +1849,9 @@ class RankedSet(FeatureSet):
         (XL-mHG, developed by `Prof. Zohar Yakhini and colleagues <https://dx.doi.org/10.1371/journal.pcbi.0030039/>`_ \
         and generalized by \
         `Florian Wagner <https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0143196/>`_). \
-        P-values are calculated using the generalized Minimum Hypergeometric Test. \
+        XL-mHG tests whether annotated genes tend to appear near the top of a randomly ordered list. \
+        RNAlysis tests the given and reversed rankings separately and reports the smaller one-sided p-value \
+        without doubling it. \
         P-values are corrected for multiple comparisons using the Benjamini–Hochberg step-up procedure \
         (original FDR method). In plots, for the clarity of display, complete depletion (linear enrichment = 0) \
         appears with the smallest value in the scale.
@@ -1991,7 +2001,9 @@ class RankedSet(FeatureSet):
         and generalized by \
         `Florian Wagner <https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0143196/>`_). \
         The attributes are drawn from an Attribute Reference Table. \
-        P-values are calculated using using the generalized Minimum Hypergeometric Test. \
+        XL-mHG tests whether annotated genes tend to appear near the top of a randomly ordered list. \
+        RNAlysis tests the given and reversed rankings separately and reports the smaller one-sided p-value \
+        without doubling it. \
         P-values are corrected for multiple comparisons using the Benjamini–Hochberg step-up procedure \
         (original FDR method). In plots, for the clarity of display, complete depletion (linear enrichment = 0) \
         appears with the smallest value in the scale.
