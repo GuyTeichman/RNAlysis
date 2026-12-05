@@ -5,7 +5,7 @@
 
 Launching *RNAlysis*
 ====================
-Open the graphical user interface by running ``rnalysis-gui`` in your terminal or calling :func:`rnalysis.gui.run_gui` in Python.
+Open the graphical user interface by running ``rnalysis-gui`` in your terminal or calling ``rnalysis.gui.run_gui()`` in Python.
 
 Importing Data
 ==============
