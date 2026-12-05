@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+import warnings
 
 import pytest
 
@@ -6,7 +7,8 @@ from rnalysis.utils import io
 
 
 def test_annotation_cache_stays_on_the_first_day(monkeypatch, tmp_path):
-    first_day = date.today()
+    first_day = date(2026, 1, 2)
+    monkeypatch.setattr(io, '_ANNOTATION_CACHE_DAY', first_day)
     today = first_day
 
     class Clock:
@@ -16,8 +18,11 @@ def test_annotation_cache_stays_on_the_first_day(monkeypatch, tmp_path):
 
     monkeypatch.setattr(io, 'date', Clock)
     monkeypatch.setattr(io.platformdirs, 'user_cache_dir', lambda appname: str(tmp_path))
-    io.cache_file('initial snapshot', 'provider-a')
-    assert io.load_cached_file('provider-a') == 'initial snapshot'
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter('always')
+        io.cache_file('initial snapshot', 'provider-a')
+        assert io.load_cached_file('provider-a') == 'initial snapshot'
+    assert not recorded
 
     today += timedelta(days=1)
     with pytest.warns(UserWarning, match='annotation cache still uses'):
