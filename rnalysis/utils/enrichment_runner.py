@@ -211,6 +211,7 @@ class PermutationTest(StatsTest):
             successes += np.count_nonzero(tail(draws / en_size, obs_frac))
         return (successes + 1) / (reps + 1)
 
+
 class FishersExactTest(StatsTest):
     def run(
         self,
