@@ -2738,7 +2738,6 @@ def test_randomization_uses_stable_distinct_attribute_seeds(monkeypatch):
 
 
 def test_randomization_without_seed_does_not_change_global_numpy_state():
-    test = PermutationTest(40)
     background = {'a', 'b', 'c', 'd'}
     genes = {'a', 'b'}
     annotation = {'a', 'c'}
@@ -2746,16 +2745,18 @@ def test_randomization_without_seed_does_not_change_global_numpy_state():
     try:
         expected = np.random.randint(0, 2**31 - 1, size=5)
         np.random.set_state(state)
+        test = PermutationTest(40)
         test.run('alpha', annotation, genes, background)
         np.testing.assert_array_equal(np.random.randint(0, 2**31 - 1, size=5), expected)
     finally:
         np.random.set_state(state)
 
 
-def test_randomization_is_reproducible_across_local_joblib_backends():
+@pytest.mark.parametrize('seed', [97, None])
+def test_randomization_is_reproducible_across_local_joblib_backends(seed):
     from joblib import Parallel, delayed
 
-    test = PermutationTest(1000, random_seed=97)
+    test = PermutationTest(1000, random_seed=seed)
     background = {str(i) for i in range(30)}
     genes = {str(i) for i in range(6)}
     inputs = [
@@ -2763,5 +2764,5 @@ def test_randomization_is_reproducible_across_local_joblib_backends():
         ('βeta', {str(i) for i in range(3, 18)}, genes, background),
     ]
     serial = [test.run(*args) for args in inputs]
-    for backend in ('threading', 'loky'):
+    for backend in ('threading', 'loky', 'multiprocessing'):
         assert Parallel(n_jobs=2, backend=backend)(delayed(test.run)(*args) for args in inputs) == serial
