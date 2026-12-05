@@ -26,7 +26,7 @@ We will start by opening the *RNAlysis* GUI. Type the following command into the
 
     rnalysis-gui
 
-To load a table, in the main window, click on the "Choose table" button and choose a table's csv file from your computer.
+To load a table, click **Choose table** and select your data file.
 We will then use the drop-down menu to change our table type from "Other" to "Count matrix". This will allow us to later on use analysis methods that are dedicated to count matrix-style datasets.
 
 .. image:: /tutorial_screenshots/01a01_load_table.png
@@ -40,7 +40,7 @@ This is not a mandatory step, but if we don't do it, *RNAlysis* will warn us whe
   :width: 600
   :alt: Loading a table into *RNAlysis* - set the table as pre-normalized
 
-Different types of tables offer different types of options. For example, when loading differential expression tables, you can specify the names of the columns containing log2FolcChange values and adjusted p-values;
+Different types of tables offer different types of options. For example, when loading differential expression tables, you can specify the names of the columns containing log2 fold change values and adjusted p-values;
 and for any table you can specify the names of specific columns that you want to drop from the table.
 
 .. image:: ../../rnalysis/gui/videos/table_types.webp

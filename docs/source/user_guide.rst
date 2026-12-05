@@ -1876,7 +1876,7 @@ Visualizing sets, intersections, and enrichment
 
 Plotting results of enrichment analysis
 -----------------------------------------
-If you want to plot existing enrichment results using *RNAlysis*, you can use the `enrichment.plot_enrichment_results()` function. It employs a similar API to the enrichment functions in the enrichment modules, but accepts pre-calculated DataFrames.
+Use :func:`rnalysis.enrichment.enrichment_bar_plot` to plot an enrichment results table you have saved to disk. Pass the path to the saved table. The API reference lists the plotting options and expected columns.
 
 Plotting Venn Diagrams and UpSet Plots
 ---------------------------------------
