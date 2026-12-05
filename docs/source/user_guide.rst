@@ -1817,7 +1817,7 @@ The :term:`RankedSet` class represents a set of genomic features which are ranke
 Each one-sided test assesses whether annotated genes cluster near the top of the list more than expected under a random ranking.
 RNAlysis applies the test to both the original and reversed rankings to examine both ends of the list.
 The results column ``pval`` contains the smaller of the two one-sided values without doubling it.
-This selection is separate from the correction across attributes reported in ``padj``.
+This value has no adjustment for choosing between directions. The ``padj`` column reports the correction across attributes.
 You can read more about the *minimum hypergeometric test* and its generalized version the *XL-mHG test* in the following publications:
 https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.0030039
 https://arxiv.org/abs/1507.07905

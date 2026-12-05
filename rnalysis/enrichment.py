@@ -1128,7 +1128,6 @@ class FeatureSet(set):
         :param statistical_test: 'fisher' uses a two-sided test for association. 'hypergeometric' and \
         'randomization' use an upper tail for enrichment or a lower tail for depletion, according to the observed \
         direction. All three compare the observed annotation overlap to chance overlap given the background. \
-        Note that some propagation methods support only some of the available statistical tests.
         :type statistical_test: 'fisher', 'hypergeometric' or 'randomization' (default='fisher')
         :type background_genes: set of feature indices, filtering.Filter object, or enrichment.FeatureSet object
         :param background_genes: a set of specific feature indices to be used as background genes.
@@ -1260,7 +1259,6 @@ class FeatureSet(set):
         :param statistical_test: 'fisher' uses a two-sided test for association. 'hypergeometric' and \
         'randomization' use an upper tail for enrichment or a lower tail for depletion, according to the observed \
         direction. All three compare the observed annotation overlap to chance overlap given the background. \
-        Note that some propagation methods support only some of the available statistical tests.
         :type statistical_test: 'fisher', 'hypergeometric' or 'randomization' (default='fisher')
         :type alpha: float between 0 and 1 (default=0.05)
         :param alpha: Indicates the FDR threshold for significance.
@@ -1659,9 +1657,10 @@ class RankedSet(FeatureSet):
         `Florian Wagner <https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0143196/>`_). \
         The GO terms and annotations are drawn via the GO Solr search engine GOlr, \
         using the search terms defined by the user. \
-        XL-mHG tests whether annotated genes tend to appear near the top of a randomly ordered list. \
+        XL-mHG tests whether annotated genes cluster near the top of the ranked list more than expected \
+        under a random ordering. \
         RNAlysis tests the given and reversed rankings separately and reports the smaller one-sided p-value \
-        without doubling it. \
+        without adjustment for choosing between the two directions. \
         P-values are corrected for multiple comparisons using the Benjamini–Hochberg step-up procedure \
         (original FDR method). In plots, for the clarity of display, complete depletion (linear enrichment = 0) \
         appears with the smallest value in the scale.
@@ -1849,9 +1848,10 @@ class RankedSet(FeatureSet):
         (XL-mHG, developed by `Prof. Zohar Yakhini and colleagues <https://dx.doi.org/10.1371/journal.pcbi.0030039/>`_ \
         and generalized by \
         `Florian Wagner <https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0143196/>`_). \
-        XL-mHG tests whether annotated genes tend to appear near the top of a randomly ordered list. \
+        XL-mHG tests whether annotated genes cluster near the top of the ranked list more than expected \
+        under a random ordering. \
         RNAlysis tests the given and reversed rankings separately and reports the smaller one-sided p-value \
-        without doubling it. \
+        without adjustment for choosing between the two directions. \
         P-values are corrected for multiple comparisons using the Benjamini–Hochberg step-up procedure \
         (original FDR method). In plots, for the clarity of display, complete depletion (linear enrichment = 0) \
         appears with the smallest value in the scale.
@@ -2001,9 +2001,10 @@ class RankedSet(FeatureSet):
         and generalized by \
         `Florian Wagner <https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0143196/>`_). \
         The attributes are drawn from an Attribute Reference Table. \
-        XL-mHG tests whether annotated genes tend to appear near the top of a randomly ordered list. \
+        XL-mHG tests whether annotated genes cluster near the top of the ranked list more than expected \
+        under a random ordering. \
         RNAlysis tests the given and reversed rankings separately and reports the smaller one-sided p-value \
-        without doubling it. \
+        without adjustment for choosing between the two directions. \
         P-values are corrected for multiple comparisons using the Benjamini–Hochberg step-up procedure \
         (original FDR method). In plots, for the clarity of display, complete depletion (linear enrichment = 0) \
         appears with the smallest value in the scale.
