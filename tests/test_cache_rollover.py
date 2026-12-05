@@ -1,5 +1,5 @@
-from datetime import date, timedelta
 import warnings
+from datetime import date, timedelta
 
 import pytest
 

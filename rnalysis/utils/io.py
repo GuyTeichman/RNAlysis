@@ -62,7 +62,6 @@ from rnalysis.exceptions import (
 )
 from rnalysis.utils import parsing, validation
 
-
 _ANNOTATION_CACHE_DAY = date.today()
 
 
