@@ -1,6 +1,7 @@
 import abc
 import collections
 import concurrent.futures
+import hashlib
 import itertools
 import logging
 import warnings
@@ -169,6 +170,7 @@ class PermutationTest(StatsTest):
     def __init__(self, n_permutations: int, random_seed: int = None):
         self.n_permutations = n_permutations
         self.random_seed = random_seed
+        self._master_seed = np.random.SeedSequence(random_seed).entropy
 
     def run(
         self,
@@ -178,11 +180,10 @@ class PermutationTest(StatsTest):
         background_set: Set[str],
         annotation_set_unfiltered: Union[Set[str], None] = None,
     ):
-        # The permutation loop runs inside a numba-jitted function with its own RNG. Seeding numpy
-        # from here (interpreted code) does NOT reach numba's generator, so the seed must be passed
-        # in and applied inside the jitted function to make results reproducible.
-        # random_seed=None means "non-deterministic": draw a fresh integer seed per call.
-        seed = self.random_seed if self.random_seed is not None else np.random.randint(0, 2**31 - 1)
+        # Use a stable attribute key so scheduling and Python hash randomization do not change the stream.
+        attribute_key = hashlib.blake2b(attribute_name.encode('utf-8'), digest_size=16).digest()
+        sequence = np.random.SeedSequence([self._master_seed, int.from_bytes(attribute_key, 'little')])
+        seed = int(sequence.generate_state(1, dtype=np.uint64)[0])
         bg_size, en_size, attr_size, en_attr_size, obs, exp, log2fc = self.get_hypergeometric_params(
             annotation_set, gene_set, background_set
         )
@@ -196,26 +197,19 @@ class PermutationTest(StatsTest):
         return [attribute_name, en_size, obs, exp, log2fc, pval]
 
     @staticmethod
-    @generic.numba.jit(nopython=True, cache=generic.NUMBA_CACHE)
     def _calc_permutation_pval(
         log2fc: float, reps: int, obs_frac: float, bg_size: int, en_size: int, attr_size: int, random_seed: int
-    ) -> float:  # pragma: no cover
-        np.random.seed(random_seed)
-        bg_array = np.empty(bg_size, dtype=generic.numba.bool_)
-        bg_array[0:attr_size] = True
-        bg_array[attr_size:] = False
-        ind_range = np.arange(bg_array.shape[0])
-        success = 0
-        if log2fc >= 0:
-            for _ in range(reps):
-                success += np.sum(bg_array[np.random.choice(ind_range, en_size, replace=False)]) / en_size >= obs_frac
-
-        else:
-            for _ in range(reps):
-                success += np.sum(bg_array[np.random.choice(ind_range, en_size, replace=False)]) / en_size <= obs_frac
-        pval = (success + 1) / (reps + 1)
-        return pval
-
+    ) -> float:
+        # A random sample without replacement has a hypergeometric overlap count.
+        rng = np.random.default_rng(random_seed)
+        successes = 0
+        tail = np.greater_equal if log2fc >= 0 else np.less_equal
+        batch_size = 65536
+        for start in range(0, reps, batch_size):
+            size = min(batch_size, reps - start)
+            draws = rng.hypergeometric(attr_size, bg_size - attr_size, en_size, size=size)
+            successes += np.count_nonzero(tail(draws / en_size, obs_frac))
+        return (successes + 1) / (reps + 1)
 
 class FishersExactTest(StatsTest):
     def run(
