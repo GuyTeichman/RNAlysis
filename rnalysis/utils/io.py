@@ -62,6 +62,8 @@ from rnalysis.exceptions import (
 )
 from rnalysis.utils import parsing, validation
 
+_ANNOTATION_CACHE_DAY = date.today()
+
 
 class RandomExpRetry(Retry):
     def get_backoff_time(self):
@@ -197,11 +199,17 @@ def get_tutorial_videos_dir() -> Path:
 
 
 def get_todays_cache_dir() -> Path:
-    today = date.today().strftime('%Y_%m_%d')
+    """Return the date-based cache directory selected when this process started."""
+    if date.today() != _ANNOTATION_CACHE_DAY:
+        warnings.warn(
+            'The annotation cache still uses the date when RNAlysis started. '
+            'Cached and newly fetched annotations may reflect different releases. '
+            'Restart RNAlysis before starting a new analysis.'
+        )
     cache_dir = Path(platformdirs.user_cache_dir('RNAlysis'))
-    todays_dir = cache_dir.joinpath(today)
-    todays_dir.mkdir(parents=True, exist_ok=True)
-    return todays_dir
+    session_dir = cache_dir.joinpath(_ANNOTATION_CACHE_DAY.strftime('%Y_%m_%d'))
+    session_dir.mkdir(parents=True, exist_ok=True)
+    return session_dir
 
 
 def load_cached_file(filename: str):
