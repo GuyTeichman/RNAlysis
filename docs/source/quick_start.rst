@@ -5,9 +5,7 @@
 
 Launching *RNAlysis*
 ====================
-Open the graphical user interface by running `rnalysis-gui` in your terminal or executing `gui.run_gui()` in a Python console.
-
-.. image:: ../../rnalysis/gui/videos/load_table.webp
+Open the graphical user interface by running ``rnalysis-gui`` in your terminal or calling ``rnalysis.gui.run_gui()`` in Python.
 
 Importing Data
 ==============

@@ -27,7 +27,7 @@ You can find the table I created `here <https://raw.githubusercontent.com/GuyTei
 
 Start *RNAlysis*
 =================
-Let's start by opening *RNAlysis* - you can learn how to do that by reading the `Installation page <https://guyteichman.github.io/RNAlysis/build/installation.html>`_.
+Let's start by opening *RNAlysis* - you can learn how to do that by reading the :doc:`installation`.
 
 When you open *RNAlysis* for the first time, you will be asked whether or not do you want to enable report generation.
 *RNAlysis* allows you to generate automatic, interactive HTML reports of your RNA sequencing data analysis.

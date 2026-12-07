@@ -26,7 +26,7 @@ We will start by opening the *RNAlysis* GUI. Type the following command into the
 
     rnalysis-gui
 
-To load a table, in the main window, click on the "Choose table" button and choose a table's csv file from your computer.
+To load a table, click **Choose table** and select your data file.
 We will then use the drop-down menu to change our table type from "Other" to "Count matrix". This will allow us to later on use analysis methods that are dedicated to count matrix-style datasets.
 
 .. image:: /tutorial_screenshots/01a01_load_table.png
@@ -40,7 +40,7 @@ This is not a mandatory step, but if we don't do it, *RNAlysis* will warn us whe
   :width: 600
   :alt: Loading a table into *RNAlysis* - set the table as pre-normalized
 
-Different types of tables offer different types of options. For example, when loading differential expression tables, you can specify the names of the columns containing log2FolcChange values and adjusted p-values;
+Different types of tables offer different types of options. For example, when loading differential expression tables, you can specify the names of the columns containing log2 fold change values and adjusted p-values;
 and for any table you can specify the names of specific columns that you want to drop from the table.
 
 .. image:: ../../rnalysis/gui/videos/table_types.webp
@@ -147,7 +147,7 @@ Using a GTF file or Biotype Reference Table to filter tables or summarize tables
 If you want to filter the genes in your tables by their biotypes (protein coding gene, pseudogene, lncRNA, etc), or summarize their biotypes, you can do that using either a GTF file or a Biotype Reference Table.
 
 If you use a GTF file, your GTF file must contain information about each genomic feature's biotype, and the gene ID type of your table should match that of your GTF file.
-Alternatively, if you don't have such a GTF file, or you want to define the biotypes of your genomic features differently, you can use a custom-made :term:'Biotype Reference Table'.
+Alternatively, if you don't have such a GTF file, or you want to define the biotypes of your genomic features differently, you can use a custom-made :term:`Biotype Reference Table`.
 
 A :term:`Biotype Reference Table` contains annotations of the biotype of each genomic features ('protein_coding', 'piRNAs', 'lincRNAs', 'pseudogenes', etc).
 You can read more about the :term:`Biotype Reference Table` format and loading a :term:`Biotype Reference Table` in the :ref:`reference-table-ref` section.
