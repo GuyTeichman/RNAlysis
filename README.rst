@@ -255,6 +255,7 @@ Contributors
 * `shardool-patil <https://github.com/shardool-patil>`_
 * `shin4141 <https://github.com/shin4141>`_
 * `alertxsto <https://github.com/alertxsto>`_
+* `chenyangsu <https://github.com/chenyangsu>`_
 
 .. contributors-list-end
 
