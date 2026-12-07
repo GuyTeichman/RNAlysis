@@ -27,5 +27,5 @@ mslex>=1.3.0
 nest-asyncio>=1.6.0
 kmedoids>=0.5.3
 polars[async,numpy,pyarrow,pandas]>=2.2.0,<2.3
-pandas[performance,parquet]>=2.2,<3
+pandas[performance,parquet]>=2.2,<4
 lazy_loader>=0.4
