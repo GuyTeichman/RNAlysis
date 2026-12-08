@@ -1290,7 +1290,8 @@ Significance testing for GO enrichment analysis can be done using either the Hyp
 The hypergeometric test is defined as: Given *M* genes in the background set, *n* genes in the test set, with *N* genes from the background set belonging to a specific attribute ('success') and *X* genes from the test set belonging to that attribute.
 If we were to randomly draw *n* genes from the background set (without replacement), what is the probability of drawing *X* or more (in case of enrichment)/*X* or less (in case of depletion) genes belonging to the given attribute?
 
-The Fisher's Exact test is similar in principle to the hypergeometric test, but is two-tailed by default, as opposed to the hypergeometric test which examines enrichment and depletion separately.
+The hypergeometric and randomization tests report one-sided p-values. They use the upper tail when the observed overlap is at least the expected overlap and the lower tail when it is smaller.
+Fisher's exact test uses a two-sided p-value. Its alternative includes both higher and lower odds of annotation in the test set.
 
 The randomization test is defined as: Given *M* genes in the background set, *n* genes in the test set, with *N* genes from the background set belonging to a specific attribute and *X* genes from the test set belonging to that attribute.
 We perform the number of randomizations specified by the user (10,000 by default).
@@ -1434,7 +1435,10 @@ If you don't specify plotting parameters, *RNAlysis* will generate an ontology g
 
 Enrichment analysis output
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-Running enrichment analysis will calculate enrichment for each of the GO terms, and return a polars DataFrame in the following format:
+Running enrichment analysis will calculate enrichment for each of the GO terms, and return a polars DataFrame.
+
+The ``pval`` column contains the raw p-value using the sidedness described under the choice of statistical test.
+The ``padj`` column contains the p-value adjusted across terms or attributes.
 
 +-------------+------------------+--------------+-----+-------+----------------------+----------+----------+-------------+
 |    GO ID    |       name       |    samples   | obs |   exp | log2_fold_enrichment |   pval   |   padj   | significant |
@@ -1503,7 +1507,8 @@ Significance testing for KEGG enrichment analysis can be done using either the H
 The hypergeometric test is defined as: Given *M* genes in the background set, *n* genes in the test set, with *N* genes from the background set belonging to a specific attribute ('success') and *X* genes from the test set belonging to that attribute.
 If we were to randomly draw *n* genes from the background set (without replacement), what is the probability of drawing *X* or more (in case of enrichment)/*X* or less (in case of depletion) genes belonging to the given attribute?
 
-The Fisher's Exact test is similar in principle to the hypergeometric test, but is two-tailed by default, as opposed to the hypergeometric test which examines enrichment and depletion separately.
+The hypergeometric and randomization tests report one-sided p-values. They use the upper tail when the observed overlap is at least the expected overlap and the lower tail when it is smaller.
+Fisher's exact test uses a two-sided p-value. Its alternative includes both higher and lower odds of annotation in the test set.
 
 The randomization test is defined as: Given *M* genes in the background set, *n* genes in the test set, with *N* genes from the background set belonging to a specific attribute and *X* genes from the test set belonging to that attribute.
 We perform the number of randomizations specified by the user (10,000 by default).
@@ -1545,7 +1550,10 @@ If you don't specify plotting parameters, *RNAlysis* will generate a horizontal 
 
 Enrichment analysis output
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-Running enrichment analysis will calculate enrichment for each of the KEGG pathways, and return a polars DataFrame in the following format:
+Running enrichment analysis will calculate enrichment for each of the KEGG pathways, and return a polars DataFrame.
+
+The ``pval`` column contains the raw p-value using the sidedness described under the choice of statistical test.
+The ``padj`` column contains the p-value adjusted across terms or attributes.
 
 +-----------+-----------------------------------------------------------------+--------------+-----+-------+----------------------+----------+----------+-------------+
 |   KEGG ID |                              name                               |    samples   | obs |   exp | log2_fold_enrichment |   pval   |   padj   | significant |
@@ -1561,7 +1569,7 @@ Running enrichment analysis will calculate enrichment for each of the KEGG pathw
 
 Enrichment analysis for user-defined attributes
 --------------------------------------------------
-Using the *enrichment* module, you can perform enrichment analysis for user-defined attributes (such as 'genes expressed in intestine', 'epigenetic genes', 'genes that have paralogs'). The enrichment analysis can be performed using either the hypergeometric test or a randomization test.
+Using the *enrichment* module, you can perform enrichment analysis for user-defined attributes (such as 'genes expressed in intestine', 'epigenetic genes', 'genes that have paralogs'). The enrichment analysis supports Fisher's exact, hypergeometric, and randomization tests.
 
 Enrichment analysis for user-defined attributes is performed using FeatureSet.user_defined_enrichment. We will start by creating a FeatureSet object::
 
@@ -1608,7 +1616,8 @@ Significance testing for enrichment analysis can be done using either the Hyperg
 The hypergeometric test is defined as: Given *M* genes in the background set, *n* genes in the test set, with *N* genes from the background set belonging to a specific attribute ('success') and *X* genes from the test set belonging to that attribute.
 If we were to randomly draw *n* genes from the background set (without replacement), what is the probability of drawing *X* or more (in case of enrichment)/*X* or less (in case of depletion) genes belonging to the given attribute?
 
-The Fisher's Exact test is similar in principle to the hypergeometric test, but is two-tailed by default, as opposed to the hypergeometric test which examines enrichment and depletion separately.
+The hypergeometric and randomization tests report one-sided p-values. They use the upper tail when the observed overlap is at least the expected overlap and the lower tail when it is smaller.
+Fisher's exact test uses a two-sided p-value. Its alternative includes both higher and lower odds of annotation in the test set.
 
 The randomization test is defined as: Given *M* genes in the background set, *n* genes in the test set, with *N* genes from the background set belonging to a specific attribute and *X* genes from the test set belonging to that attribute.
 We perform the number of randomizations specified by the user (10,000 by default).
@@ -1647,7 +1656,10 @@ When it is set as 'True', *RNAlysis* will return the Figure object it generated 
 
 Enrichment analysis output
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-Running enrichment analysis will calculate enrichment for each of the specified attributes, and return a polars DataFrame in the following format:
+Running enrichment analysis will calculate enrichment for each of the specified attributes, and return a polars DataFrame.
+
+The ``pval`` column contains the raw p-value using the sidedness described under the choice of statistical test.
+The ``padj`` column contains the p-value adjusted across terms or attributes.
 
 +----------------+--------------+-----+-------+----------------------+----------+----------+-------------+
 |      name      |    samples   | obs |   exp | log2_fold_enrichment |   pval   |   padj   | significant |
@@ -1801,7 +1813,11 @@ Working with RankedSet objects
 The :term:`RankedSet` class represents a set of genomic features which are ranked by an inherent order. For example, genes could be ranked based on their mean expression level, their fold change between a pair of conditions, etc.
 :term:`RankedSet` objects behave similarly to :term:`FeatureSet` objects, but in addition they support *single-set enrichment analysis* - enrichment analysis without a background set.
 
-The statistical test used to test significance in *single-set enrichment analysis* is the *generalized minimum hypergeometric test (XL-mHG)*, which measures the enrichment of the genomic features at the top and bottom of your ranked gene set compared to the rest of the gene set.
+*Single-set enrichment analysis* uses the *generalized minimum hypergeometric test (XL-mHG)*.
+Each one-sided test assesses whether annotated genes cluster near the top of the list more than expected under a random ranking.
+RNAlysis applies the test to both the original and reversed rankings to examine both ends of the list.
+The results column ``pval`` contains the smaller of the two one-sided values without doubling it.
+This value has no adjustment for choosing between directions. The ``padj`` column reports the correction across attributes.
 You can read more about the *minimum hypergeometric test* and its generalized version the *XL-mHG test* in the following publications:
 https://journals.plos.org/ploscompbiol/article?id=10.1371/journal.pcbi.0030039
 https://arxiv.org/abs/1507.07905
